@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.25';
+const VERSION = '1.26';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -417,6 +417,39 @@ const gateStr = (g) => (g && String(g).trim() ? String(g).trim().toUpperCase().s
 /* ---------- Theme ---------- */
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 const currentTheme = () => (db.settings.theme === 'system' ? (mq.matches ? 'dark' : 'light') : db.settings.theme);
+/* ---------- Space behind the globe: a starfield drawn once, drifting a little as you turn the globe ---------- */
+function starfield() {
+  const S = 1024, c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  // a faint band of the Milky Way
+  const band = g.createLinearGradient(0, S * 0.15, S, S * 0.85);
+  band.addColorStop(0, 'rgba(120,140,200,0)'); band.addColorStop(0.45, 'rgba(120,140,200,0.05)'); band.addColorStop(0.5, 'rgba(160,150,210,0.08)'); band.addColorStop(0.55, 'rgba(120,140,200,0.05)'); band.addColorStop(1, 'rgba(120,140,200,0)');
+  g.fillStyle = band; g.fillRect(0, 0, S, S);
+  const tints = ['255,255,255', '255,255,255', '255,255,255', '200,215,255', '255,236,210', '210,225,255'];
+  const dot = (x, y, r, a, tint) => {
+    for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) { // wrap so the tile repeats seamlessly
+      const px = x + dx, py = y + dy; if (px < -6 || px > S + 6 || py < -6 || py > S + 6) continue;
+      if (r > 1.1) { const h = g.createRadialGradient(px, py, 0, px, py, r * 3); h.addColorStop(0, `rgba(${tint},${a * 0.35})`); h.addColorStop(1, `rgba(${tint},0)`); g.fillStyle = h; g.beginPath(); g.arc(px, py, r * 3, 0, Math.PI * 2); g.fill(); }
+      g.fillStyle = `rgba(${tint},${a})`; g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill();
+    }
+  };
+  for (let i = 0; i < 900; i++) dot(rnd() * S, rnd() * S, 0.35 + rnd() * 0.5, 0.25 + rnd() * 0.45, tints[(rnd() * tints.length) | 0]);
+  for (let i = 0; i < 160; i++) dot(rnd() * S, rnd() * S, 0.8 + rnd() * 0.6, 0.55 + rnd() * 0.35, tints[(rnd() * tints.length) | 0]);
+  for (let i = 0; i < 14; i++) dot(rnd() * S, rnd() * S, 1.4 + rnd() * 0.7, 0.9, tints[(rnd() * tints.length) | 0]);
+  return c.toDataURL('image/png');
+}
+let starsReady = false;
+function applyStars() {
+  const el = $('#map'); if (!el) return;
+  if (!starsReady) { try { const u = starfield(); el.style.backgroundImage = `url("${u}"), url("${u}"), radial-gradient(ellipse at 50% 40%, #0B1530 0%, #050A18 55%, #02040A 100%)`; starsReady = true; } catch (e) { return; } }
+}
+function driftStars() {
+  if (!map || !starsReady) return;
+  const c = map.getCenter(), el = $('#map');
+  // a slow parallax: the sky turns a little as the globe does
+  el.style.backgroundPosition = `${(-c.lng * 2.2).toFixed(1)}px ${(c.lat * 2.2).toFixed(1)}px, ${(-c.lng * 1.1).toFixed(1)}px ${(c.lat * 1.1).toFixed(1)}px, 0 0`;
+}
 function applyTheme() {
   const t = currentTheme();
   document.documentElement.dataset.theme = t;
@@ -515,7 +548,9 @@ function initMap() {
   } catch (e) { map = null; $('#map-fallback').textContent = "This phone can't draw the 3D map"; $('#map-fallback').style.display = 'block'; return; }
   styleKey = globeMode() + currentTheme();
   if (map.touchZoomRotate && map.touchZoomRotate.disableRotation) map.touchZoomRotate.disableRotation();
-  map.on('load', () => { mapReady = true; if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); if (db.settings.traffic) fetchTraffic(); });
+  applyStars();
+  map.on('move', driftStars);
+  map.on('load', () => { mapReady = true; driftStars(); if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); if (db.settings.traffic) fetchTraffic(); });
   map.on('click', 'ap-hit', (e) => {
     const ft = e.features && e.features[0]; const code = ft && ft.properties && ft.properties.code;
     if (!code || !AP[code]) return;

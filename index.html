@@ -27,7 +27,7 @@ a{color:var(--blue)}
 .mono{font-family:"Space Mono",ui-monospace,Menlo,monospace}
 .num{font-variant-numeric:tabular-nums}
 #app{position:fixed;left:0;top:0;width:100%;height:100vh;height:var(--app-h,100vh);overflow:hidden;overflow:clip}
-#map{position:absolute;inset:0;background:var(--space);z-index:0}
+#map{position:absolute;inset:0;z-index:0;background-color:#03060E;background-image:radial-gradient(ellipse at 50% 40%,#0B1530 0%,#050A18 55%,#02040A 100%);background-size:512px 512px,820px 820px,100% 100%;background-repeat:repeat,repeat,no-repeat}
 #map-fallback{position:absolute;left:0;right:0;top:calc(var(--safe-top) + 120px);text-align:center;color:var(--muted);font-size:13px;z-index:1;display:none}
 body.no-map #map,body.no-map #map-fallback,body.no-map #topbar{display:none}
 body.no-map{background:var(--page)}
