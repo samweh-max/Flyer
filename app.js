@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.27';
+const VERSION = '1.28';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -442,35 +442,53 @@ const STARS = (() => {
   }
   return { P, R, A, C, T, tints: ['255,255,255', '255,255,255', '255,255,255', '205,218,255', '255,238,214', '220,230,255', '200,210,255'] };
 })();
-let starRaf = 0;
-function drawStars() {
-  starRaf = 0;
+// Stars are grouped by colour and brightness once, so each frame needs only a handful of fills.
+const STAR_GROUPS = (() => {
+  const { R, A, C, T } = STARS, groups = new Map();
+  for (let i = 0; i < T; i++) {
+    const key = C[i] * 10 + Math.min(9, Math.round(A[i] * 10));
+    if (!groups.has(key)) groups.set(key, { tint: STARS.tints[C[i]], a: Math.min(9, Math.round(A[i] * 10)) / 10 || 0.05, idx: [] });
+    groups.get(key).idx.push(i);
+  }
+  return [...groups.values()].map((g) => Object.assign(g, { idx: Int32Array.from(g.idx) }));
+})();
+let starKey = '';
+function drawStars(force) {
   const cv = $('#stars'); if (!cv || !map) return;
-  const W = cv.clientWidth, H = cv.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+  const c = map.getCenter();
+  let cx, cy; try { const p = map.project(c); cx = p.x; cy = p.y; } catch (e) { cx = cv.clientWidth / 2; cy = cv.clientHeight / 2; }
+  const W = cv.clientWidth, H = cv.clientHeight;
+  const key = [c.lat.toFixed(4), c.lng.toFixed(4), cx.toFixed(1), cy.toFixed(1), W, H].join(',');
+  if (!force && key === starKey) return;      // camera hasn't moved: nothing to redraw
+  starKey = key;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const c = map.getCenter(), lat = c.lat * RAD, lon = c.lng * RAD;
-  let cx = W / 2, cy = H / 2; try { const p = map.project(c); cx = p.x; cy = p.y; } catch (e) { /* use the middle */ }
-  // the map's camera: looking at the Earth's centre from above the map centre
+  const lat = c.lat * RAD, lon = c.lng * RAD;
   const fovDeg = (map.transform && map.transform.fov) || 36.87;
   const f = (H / 2) / Math.tan(fovDeg * RAD / 2);
   const cl = Math.cos(lat), sl = Math.sin(lat), co = Math.cos(lon), so = Math.sin(lon);
-  const vx = -cl * co, vy = -cl * so, vz = -sl;          // looking direction
-  const ex = -so, ey = co;                                 // screen right (east)
-  const nx = -sl * co, ny = -sl * so, nz = cl;             // screen up (north)
-  const { P, R, A, C, T, tints } = STARS;
-  for (let i = 0; i < T; i++) {
-    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2], d = x * vx + y * vy + z * vz;
-    if (d < 0.5) continue;
-    const sx = cx + ((x * ex + y * ey) / d) * f, sy = cy - ((x * nx + y * ny + z * nz) / d) * f;
-    if (sx < -4 || sx > W + 4 || sy < -4 || sy > H + 4) continue;
-    const r = R[i], al = A[i], tint = tints[C[i]];
-    if (r > 1.3) { g.fillStyle = `rgba(${tint},${(al * 0.12).toFixed(3)})`; g.beginPath(); g.arc(sx, sy, r * 2.4, 0, 6.2832); g.fill(); }
-    g.fillStyle = `rgba(${tint},${al.toFixed(3)})`;
-    if (r < 0.6) g.fillRect(sx - r, sy - r, r * 2, r * 2); else { g.beginPath(); g.arc(sx, sy, r, 0, 6.2832); g.fill(); }
+  const vx = -cl * co, vy = -cl * so, vz = -sl, ex = -so, ey = co, nx = -sl * co, ny = -sl * so, nz = cl;
+  const { P, R } = STARS;
+  const halo = [];
+  for (const grp of STAR_GROUPS) {
+    g.fillStyle = `rgba(${grp.tint},${grp.a})`;
+    g.beginPath();
+    let any = false;
+    for (let k = 0; k < grp.idx.length; k++) {
+      const i = grp.idx[k], x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2], d = x * vx + y * vy + z * vz;
+      if (d < 0.5) continue;
+      const sx = cx + ((x * ex + y * ey) / d) * f, sy = cy - ((x * nx + y * ny + z * nz) / d) * f;
+      if (sx < -4 || sx > W + 4 || sy < -4 || sy > H + 4) continue;
+      const r = R[i];
+      g.moveTo(sx + r, sy); g.arc(sx, sy, r, 0, 6.2832); any = true;
+      if (r > 1.3) halo.push(sx, sy, r, grp);
+    }
+    if (any) g.fill();
   }
+  for (let h = 0; h < halo.length; h += 4) { const grp = halo[h + 3]; g.fillStyle = `rgba(${grp.tint},${(grp.a * 0.12).toFixed(3)})`; g.beginPath(); g.arc(halo[h], halo[h + 1], halo[h + 2] * 2.4, 0, 6.2832); g.fill(); }
 }
-function queueStars() { if (!starRaf) starRaf = requestAnimationFrame(drawStars); }
+function queueStars() { drawStars(); }
 function applyStars() { /* drawn by drawStars() on every camera move */ }
 function driftStars() { queueStars(); }
 function applyTheme() {
@@ -572,7 +590,7 @@ function initMap() {
   styleKey = globeMode() + currentTheme();
   if (map.touchZoomRotate && map.touchZoomRotate.disableRotation) map.touchZoomRotate.disableRotation();
   applyStars();
-  map.on('move', queueStars); map.on('resize', queueStars);
+  map.on('render', () => drawStars()); map.on('resize', () => drawStars(true));
   map.on('load', () => { mapReady = true; driftStars(); if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); if (db.settings.traffic) fetchTraffic(); });
   map.on('click', 'ap-hit', (e) => {
     const ft = e.features && e.features[0]; const code = ft && ft.properties && ft.properties.code;
@@ -949,7 +967,7 @@ function paintPlaneCard() {
   else if (wiki) fillPhotos(c);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db.settings.traffic) fetchTraffic(); });
-window.SF_DEBUG = { TR, selectPlane };
+window.SF_DEBUG = { TR, selectPlane, drawStars };
 
 /* routes: [{a, b, progress (0..1 or null), pos, dim}] */
 function drawRoutes(routes, opts = {}) {
