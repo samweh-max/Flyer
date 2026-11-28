@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.23';
+const VERSION = '1.24';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -611,35 +611,70 @@ function trafficButton() {
   return `<button class="round live-btn${on ? ' on' : ''}" data-act="traffic" aria-pressed="${on}" aria-label="Live planes ${on ? 'on' : 'off'}"><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><path d="M0,-11 L1.6,-3.5 L10,2 L10,3.8 L1.6,1.6 L1.2,7.5 L4.2,9.6 L4.2,10.8 L0,9.8 L-4.2,10.8 L-4.2,9.6 L-1.2,7.5 L-1.6,1.6 L-10,3.8 L-10,2 L-1.6,-3.5 Z" fill="currentColor"/></svg></button>`;
 }
 function setTrafficNote(t) { TR.note = t; const n = $('#traffic-note'); if (n) { n.textContent = t; n.hidden = !t; } }
+/* Live planes are loaded in overlapping 250 nm circles: the one under the middle of the screen every
+   update, plus the circles around it in turn. Planes are kept until they've gone quiet for a while, so
+   panning around doesn't make them blink in and out. */
+const CELL_NM = 250, KEEP_MS = 90000, MAX_PLANES = 900;
+function trafficCells() {
+  const c = map.getCenter(), b = map.getBounds();
+  const n = Math.min(80, b.getNorth()), s = Math.max(-80, b.getSouth());
+  let w = b.getWest(), e = b.getEast(); if (e < w) e += 360;
+  const stepLat = (CELL_NM * 1.3) / 60; // ≈ 5.4° — circles overlap so there are no gaps
+  const cells = [];
+  for (let la = s - stepLat / 2; la <= n + stepLat / 2; la += stepLat) {
+    const stepLon = stepLat / Math.max(0.25, Math.cos(Math.max(-75, Math.min(75, la)) * RAD));
+    for (let lo = w - stepLon / 2; lo <= e + stepLon / 2; lo += stepLon) cells.push([+la.toFixed(2), +(((lo + 540) % 360) - 180).toFixed(2)]);
+  }
+  const d = (q) => Math.hypot(q[0] - c.lat, (q[1] - c.lng) * Math.cos(c.lat * RAD));
+  return cells.sort((p, q) => d(p) - d(q)).slice(0, 12);
+}
+async function fetchCell(lat, lon) {
+  for (const u of adsbUrls(`/v2/point/${lat.toFixed(2)}/${lon.toFixed(2)}/${CELL_NM}`)) {
+    try { const r = await fetch(u, { cache: 'no-store' }); if (r.ok) return { data: await r.json() }; if (r.status === 429) return { busy: true }; } catch (e) { /* try the next feed */ }
+  }
+  return {};
+}
 async function fetchTraffic() {
   if (!db.settings.traffic || !map || !mapReady || document.body.classList.contains('no-map') || document.hidden) return;
   const z = map.getZoom();
-  if (z < 4) { TR.planes.clear(); trafficPaint(); setTrafficNote('Zoom in to see live planes'); return; }
-  if (TR.busy) return; TR.busy = true;
+  if (z < 3) { TR.planes.clear(); trafficPaint(); setTrafficNote('Zoom in to see live planes'); return; }
+  if (TR.busy || Date.now() < (TR.pauseUntil || 0)) return;
+  TR.busy = true;
   try {
-    const c = map.getCenter(), b = map.getBounds();
-    const radiusNm = Math.min(250, Math.max(25, gcMiles({ lat: c.lat, lon: c.lng }, { lat: b.getNorth(), lon: b.getEast() }) * 0.868976));
-    const urls = adsbUrls(`/v2/point/${c.lat.toFixed(3)}/${c.lng.toFixed(3)}/${Math.round(radiusNm)}`);
-    if (Date.now() < (TR.pauseUntil || 0)) return;
-    let data = null, busy = false;
-    for (const u of urls) { try { const r = await fetch(u, { cache: 'no-store' }); if (r.ok) { data = await r.json(); break; } if (r.status === 429) busy = true; } catch (e) { /* try the next feed */ } }
-    if (!data) {
-      if (busy) { TR.pauseUntil = Date.now() + 20000; setTrafficNote('Plane feeds are busy, trying again shortly'); }
+    const c = map.getCenter();
+    const cells = trafficCells();
+    // the middle circle every time, plus two of the surrounding ones in turn
+    const others = cells.slice(1);
+    TR.ring = (TR.ring || 0) % Math.max(1, others.length);
+    const pick = [cells[0]].concat(others.slice(TR.ring, TR.ring + 2));
+    TR.ring += 2;
+    const results = await Promise.all(pick.map(([la, lo]) => fetchCell(la, lo)));
+    if (!results.some((r) => r.data)) {
+      if (results.some((r) => r.busy)) { TR.pauseUntil = Date.now() + 20000; setTrafficNote('Plane feeds are busy, trying again shortly'); }
       else setTrafficNote(relayBase() ? 'Live planes unavailable right now' : 'Live planes need a one-time setup in Settings');
       return;
     }
-    const now = Date.now(), seen = new Set();
-    const list = (data.ac || data.aircraft || []).filter((x) => x.lat != null && x.lon != null && x.alt_baro !== 'ground')
-      .map((x) => Object.assign(x, { _d: Math.hypot(x.lat - c.lat, (x.lon - c.lng) * Math.cos(c.lat * RAD)) }))
-      .sort((p, q) => p._d - q._d).slice(0, 300);
-    list.forEach((x) => {
-      const hex = x.hex; seen.add(hex);
-      const at = now - Math.min(30, x.seen_pos || x.seen || 0) * 1000;
-      TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
-      const tk = db.tracked.find((q) => q.hex === hex); if (tk) tk.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, gs: x.gs || 0, trk: x.track || 0, at };
+    const now = Date.now();
+    results.forEach((res, i) => {
+      if (!res.data) return;
+      const [cla, clo] = pick[i], seen = new Set();
+      (res.data.ac || res.data.aircraft || []).forEach((x) => {
+        if (x.lat == null || x.lon == null || x.alt_baro === 'ground') return;
+        const hex = x.hex; seen.add(hex);
+        const at = now - Math.min(30, x.seen_pos || x.seen || 0) * 1000;
+        TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
+        const tk = db.tracked.find((q) => q.hex === hex); if (tk) tk.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, gs: x.gs || 0, trk: x.track || 0, at };
+      });
+      // a plane well inside this circle that wasn't reported has landed or gone quiet
+      TR.planes.forEach((p, hex) => { if (!seen.has(hex) && hex !== TR.sel && gcMiles({ lat: cla, lon: clo }, p) * 0.868976 < CELL_NM * 0.85) TR.planes.delete(hex); });
     });
-    TR.planes.forEach((p, hex) => { if (!seen.has(hex) && hex !== TR.sel) TR.planes.delete(hex); });
-    setTrafficNote(list.length ? '' : 'No planes reported here');
+    // forget planes not heard from in a while, and keep the nearest ones if there are too many
+    TR.planes.forEach((p, hex) => { if (hex !== TR.sel && now - p.at > KEEP_MS) TR.planes.delete(hex); });
+    if (TR.planes.size > MAX_PLANES) {
+      const far = [...TR.planes.values()].filter((p) => p.hex !== TR.sel).sort((p, q) => gcMiles({ lat: c.lat, lon: c.lng }, q) - gcMiles({ lat: c.lat, lon: c.lng }, p));
+      far.slice(0, TR.planes.size - MAX_PLANES).forEach((p) => TR.planes.delete(p.hex));
+    }
+    setTrafficNote(TR.planes.size ? '' : 'No planes reported here');
     trafficPaint();
     if (TR.sel) paintPlaneCard();
   } finally { TR.busy = false; }
