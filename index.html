@@ -196,6 +196,7 @@ body.no-map #map-tools,body.no-map #traffic-note,body.no-map #plane-card{display
 .live-btn.on{background:#FFC14D;color:#1C1C1E}
 #traffic-note{position:absolute;z-index:20;top:calc(var(--safe-top) + 72px);left:50%;transform:translateX(-50%);background:var(--sheet);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--text);font-size:12px;font-weight:700;padding:7px 12px;border-radius:999px;white-space:nowrap;pointer-events:none}
 #plane-card{position:absolute;z-index:22;left:10px;right:10px;top:calc(var(--safe-top) + 8px);background:var(--sheet-solid);border:1px solid var(--line);border-radius:22px;padding:12px;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 34px rgba(0,0,0,.4);animation:cardIn .22s cubic-bezier(.2,.8,.2,1)}
+#plane-card.no-anim,#plane-card.no-anim .flap .t{animation:none}
 body.plane-open #topbar,body.plane-open #map-tools,body.plane-open #traffic-note{visibility:hidden}
 .pc-head{display:flex;gap:12px;align-items:center}
 .pc-ph{width:52px;height:52px!important;flex:none;border-radius:12px}

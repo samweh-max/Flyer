@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.24';
+const VERSION = '1.25';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -510,7 +510,7 @@ function initMap() {
   if (map) return;
   if (!window.maplibregl) { $('#map-fallback').style.display = 'block'; return; }
   try {
-    map = new maplibregl.Map({ container: 'map', style: buildStyle(), center: [10, 45], zoom: 1.1, minZoom: 0, maxZoom: 9, attributionControl: false, interactive: true, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true, pitchWithRotate: false, dragRotate: false, keyboard: false, fadeDuration: 150 });
+    map = new maplibregl.Map({ container: 'map', style: buildStyle(), center: [10, 45], zoom: 1.1, minZoom: 0, maxZoom: 9, attributionControl: false, interactive: true, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true, pitchWithRotate: false, dragRotate: false, keyboard: false, fadeDuration: 0 });
     map.on('movestart', (e) => { if (e && e.originalEvent) { userMoved = true; if (TR.follow) { TR.follow = false; paintPlaneCard(); } } });
   } catch (e) { map = null; $('#map-fallback').textContent = "This phone can't draw the 3D map"; $('#map-fallback').style.display = 'block'; return; }
   styleKey = globeMode() + currentTheme();
@@ -575,14 +575,33 @@ function tplaneImage(sel) {
   g.stroke(path);
   return g.getImageData(0, 0, S, S);
 }
+/* Where each plane should be drawn right now. Each plane keeps flying along its heading at its speed
+   between reports; when a fresh report arrives the drawn plane eases onto the new path over about a
+   second instead of jumping. */
+// Store a fresh report but keep where the plane is currently drawn, so it eases rather than jumps.
+function putPlane(hex, p) {
+  const old = TR.planes.get(hex);
+  if (old && old.dlat != null) { p.dlat = old.dlat; p.dlon = old.dlon; p.dtrk = old.dtrk; p.vlat = old.vlat; p.vlon = old.vlon; }
+  TR.planes.set(hex, p);
+}
 function trafficGeo() {
-  const now = Date.now(), feats = [];
+  const now = Date.now(), feats = [], dtFrame = Math.min(1, (now - (TR.lastFrame || now)) / 1000);
+  TR.lastFrame = now;
+  const k = 1 - Math.exp(-dtFrame / 0.5);           // how far to close the gap this frame
+  let view = null;
+  try { if (map) { const b = map.getBounds(); const padLat = (b.getNorth() - b.getSouth()) * 0.3, padLon = (b.getEast() - b.getWest()) * 0.3; view = [b.getSouth() - padLat, b.getNorth() + padLat, b.getWest() - padLon, b.getEast() + padLon]; } } catch (e) { view = null; }
   TR.planes.forEach((p, hex) => {
-    // glide: move each plane along its heading since its last report (max 30 s ahead)
-    const dt = Math.min(30, (now - p.at) / 1000), d = (p.gs || 0) * 1.852 / 3600 * dt; // km
-    const tr = (p.trk || 0) * RAD, lat = p.lat + (d / 111.2) * Math.cos(tr), lon = p.lon + (d / (111.2 * Math.max(0.1, Math.cos(p.lat * RAD)))) * Math.sin(tr);
-    p.vlat = lat; p.vlon = lon;
-    feats.push({ type: 'Feature', properties: { hex, trk: p.trk || 0, sel: hex === TR.sel ? 1 : 0, sz: WIDE.test(p.t || '') ? 1.2 : (/^(C1|P2|DA|SR2|PA|BE|H|EC|R44)/i.test(p.t || '') ? 0.75 : 1) }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+    const dt = Math.min(45, Math.max(0, (now - p.at) / 1000)), d = (p.gs || 0) * 1.852 / 3600 * dt; // km
+    const tr = (p.trk || 0) * RAD;
+    const tlat = p.lat + (d / 111.2) * Math.cos(tr), tlon = p.lon + (d / (111.2 * Math.max(0.1, Math.cos(p.lat * RAD)))) * Math.sin(tr);
+    if (p.dlat == null || Math.abs(tlat - p.dlat) > 1 || Math.abs(tlon - p.dlon) > 1) { p.dlat = tlat; p.dlon = tlon; p.dtrk = p.trk || 0; }
+    else {
+      p.dlat += (tlat - p.dlat) * k; p.dlon += (tlon - p.dlon) * k;
+      const turn = ((((p.trk || 0) - p.dtrk) % 360) + 540) % 360 - 180; p.dtrk = (p.dtrk + turn * k + 360) % 360;
+    }
+    p.vlat = p.dlat; p.vlon = p.dlon;
+    if (view && hex !== TR.sel && (p.dlat < view[0] || p.dlat > view[1] || ((view[3] - view[2]) < 300 && (p.dlon < view[2] || p.dlon > view[3])))) return;
+    feats.push({ type: 'Feature', properties: { hex, trk: Math.round(p.dtrk * 10) / 10, sel: hex === TR.sel ? 1 : 0, sz: WIDE.test(p.t || '') ? 1.2 : (/^(C1|P2|DA|SR2|PA|BE|H|EC|R44)/i.test(p.t || '') ? 0.75 : 1) }, geometry: { type: 'Point', coordinates: [p.dlon, p.dlat] } });
   });
   return { type: 'FeatureCollection', features: feats };
 }
@@ -603,7 +622,7 @@ function trafficPaint() {
   const s1 = map.getSource('traffic'), s2 = map.getSource('trail');
   if (s1) s1.setData(trafficGeo()); if (s2) s2.setData(trailGeo());
   const s3 = map.getSource('proute'); if (s3) s3.setData(planeRouteGeo());
-  if (TR.follow && TR.sel) { const p = TR.planes.get(TR.sel); if (p && p.vlat != null) map.easeTo({ center: [p.vlon, p.vlat], duration: 900, essential: true }); }
+  if (TR.follow && TR.sel) { const p = TR.planes.get(TR.sel); if (p && p.vlat != null) map.jumpTo({ center: [p.vlon, p.vlat] }); }
 }
 function trafficSoon() { clearTimeout(TR.soon); TR.soon = setTimeout(fetchTraffic, 350); }
 function trafficButton() {
@@ -662,7 +681,7 @@ async function fetchTraffic() {
         if (x.lat == null || x.lon == null || x.alt_baro === 'ground') return;
         const hex = x.hex; seen.add(hex);
         const at = now - Math.min(30, x.seen_pos || x.seen || 0) * 1000;
-        TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
+        putPlane(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
         const tk = db.tracked.find((q) => q.hex === hex); if (tk) tk.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, gs: x.gs || 0, trk: x.track || 0, at };
       });
       // a plane well inside this circle that wasn't reported has landed or gone quiet
@@ -684,10 +703,19 @@ function startTraffic() {
   if (!db.settings.traffic) return;
   fetchTraffic();
   TR.timer = setInterval(fetchTraffic, 5000);
-  TR.glide = setInterval(trafficPaint, 1000);
+  // draw about 15 times a second so planes glide smoothly; pauses while the app is hidden
+  let lastDraw = 0;
+  const loop = (t) => {
+    if (!TR.timer) return;
+    TR.glide = requestAnimationFrame(loop);
+    if (document.hidden || t - lastDraw < 66) return;
+    lastDraw = t; trafficPaint();
+    if (TR.sel && t - (TR.cardAt || 0) > 1000) { TR.cardAt = t; updatePlaneCardLive(); }
+  };
+  TR.glide = requestAnimationFrame(loop);
 }
 function stopTraffic(keep) {
-  clearInterval(TR.timer); clearInterval(TR.glide); TR.timer = TR.glide = 0;
+  clearInterval(TR.timer); cancelAnimationFrame(TR.glide); TR.timer = TR.glide = 0;
   if (!keep) { TR.planes.clear(); closePlane(); trafficPaint(); setTrafficNote(''); }
 }
 async function routeFor(p) {
@@ -738,7 +766,7 @@ async function refreshTracked() {
       const j = await r.json(), x = (j.ac || j.aircraft || [])[0];
       if (x && x.lat != null) {
         t.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : (x.alt_baro === 'ground' ? 0 : x.alt_geom), gs: x.gs || 0, trk: x.track || 0, at: Date.now() - (x.seen_pos || 0) * 1000, ground: x.alt_baro === 'ground' };
-        if (!TR.planes.has(t.hex) || TR.sel === t.hex) TR.planes.set(t.hex, { hex: t.hex, lat: x.lat, lon: x.lon, trk: x.track || 0, gs: x.gs || 0, alt: t.last.alt, cs: (x.flight || t.cs || '').trim(), t: x.t || t.t, r: x.r || t.r, vr: x.baro_rate || 0, at: t.last.at });
+        if (!TR.planes.has(t.hex) || TR.sel === t.hex) putPlane(t.hex, { hex: t.hex, lat: x.lat, lon: x.lon, trk: x.track || 0, gs: x.gs || 0, alt: t.last.alt, cs: (x.flight || t.cs || '').trim(), t: x.t || t.t, r: x.r || t.r, vr: x.baro_rate || 0, at: t.last.at });
       }
     } catch (e) { /* try again next time */ }
   }
@@ -774,7 +802,7 @@ async function openTracked(hex) {
   home();
   if (!t) return;
   if (!db.settings.traffic) { db.settings.traffic = true; save(); $('#map-tools').innerHTML = trafficButton(); startTraffic(); }
-  if (!TR.planes.has(hex) && t.last) TR.planes.set(hex, { hex, lat: t.last.lat, lon: t.last.lon, trk: t.last.trk, gs: t.last.gs, alt: t.last.alt, cs: t.cs, t: t.t, r: t.r, vr: 0, at: t.last.at });
+  if (!TR.planes.has(hex) && t.last) putPlane(hex, { hex, lat: t.last.lat, lon: t.last.lon, trk: t.last.trk, gs: t.last.gs, alt: t.last.alt, cs: t.cs, t: t.t, r: t.r, vr: 0, at: t.last.at });
   if (t.from && t.to && !TR.routes[t.cs]) TR.routes[t.cs] = { from: t.from, to: t.to, A: t.A, B: t.B, sure: true };
   selectPlane(hex);
   TR.follow = true; paintPlaneCard();
@@ -798,39 +826,69 @@ function airlineOfCs(cs) {
   const al = ICAO_AL[m[1]];
   return al ? { name: al[1], no: al[0] + ' ' + m[2].replace(/^0+(?=\d)/, '') } : null;
 }
-function paintPlaneCard() {
+// Rebuilds the card only when what it shows changes shape (new plane, route found, track/follow);
+// otherwise just the numbers update in place, so nothing flashes.
+function planeCardSig(p) { const rt = TR.routes[p.cs]; return [p.hex, p.cs, p.t, p.r, rt === undefined ? 'u' : rt ? rt.from + rt.to : 'n', isTracked(p.hex), TR.follow].join('|'); }
+function updatePlaneCardLive() {
   const c = $('#plane-card'), p = TR.sel && TR.planes.get(TR.sel);
-  if (!c) return;
-  if (!p) { c.hidden = true; document.body.classList.remove('plane-open'); return; }
+  if (!c || !p || c.hidden) return;
+  if (c.dataset.sig !== planeCardSig(p)) return paintPlaneCard();
+  const v = planeCardValues(p);
+  const set = (sel, html) => { const el = c.querySelector(sel); if (el && el.innerHTML !== html) el.innerHTML = html; };
+  set('.pc-alt', v.alt); set('.pc-spd', v.spd); set('.pc-left', v.left);
+  const bar = c.querySelector('.pc-bar i'), ic = c.querySelector('.pc-bar svg');
+  if (bar && v.prog != null) { bar.style.width = (v.prog * 100).toFixed(1) + '%'; if (ic) ic.style.left = `calc(${(v.prog * 100).toFixed(1)}% - 7px)`; }
+}
+function planeCardValues(p) {
   const u = db.settings.units, rt = TR.routes[p.cs];
-  const al = airlineOfCs(p.cs), t = p.t ? (acType(p.t) || { name: p.t }) : null;
-  const sub = [al ? al.name : '', t ? t.name.replace(/^(Airbus|Boeing) /, '') : '', p.r].filter(Boolean).join(' · ') || 'Aircraft details unknown';
   const climb = p.vr > 300 ? ' <span class="up" aria-label="climbing">↑</span>' : p.vr < -300 ? ' <span class="down" aria-label="descending">↓</span>' : '';
   const alt = p.alt != null ? `${nf.format(Math.round(p.alt / 100) * 100)} ft${climb}` : '—';
   const spd = u === 'nm' ? `${nf.format(p.gs)} kt` : `${nf.format(p.gs * 1.15078)} mph`;
-  let routeHTML = `<div class="pc-route unknown">${p.cs ? (rt === undefined ? 'Finding route…' : 'Route unknown') : 'No callsign'}</div>`;
+  let prog = null, left = '';
   if (rt) {
     const A = AP[rt.from] || rt.A, B = AP[rt.to] || rt.B, here = { lat: p.vlat != null ? p.vlat : p.lat, lon: p.vlon != null ? p.vlon : p.lon };
-    let prog = null, left = '';
-    if (A && B) {
+    if (A && B && A.lat != null && B.lat != null) {
       const tot = gcMiles(A, B), rem = gcMiles(here, B);
       prog = Math.max(0, Math.min(1, 1 - rem / Math.max(1, tot)));
       const hrs = p.gs > 60 ? rem / (p.gs * 1.15078) : null;
       left = `${hrs != null ? durStr(hrs * 3600000) + ' · ' : ''}${nf.format(u === 'nm' ? rem * 0.868976 : rem)} ${u === 'nm' ? 'nm' : 'mi'} left`;
     }
+    if (!left && !rt.sure) left = 'unconfirmed';
+  }
+  return { alt, spd, prog, left };
+}
+function paintPlaneCard() {
+  const c = $('#plane-card'), p = TR.sel && TR.planes.get(TR.sel);
+  if (!c) return;
+  if (!p) { c.hidden = true; document.body.classList.remove('plane-open'); return; }
+  const sig = planeCardSig(p);
+  if (!c.hidden && c.dataset.sig === sig) return updatePlaneCardLive();
+  const firstOpen = c.hidden;
+  const u = db.settings.units, rt = TR.routes[p.cs];
+  const al = airlineOfCs(p.cs), t = p.t ? (acType(p.t) || { name: p.t }) : null;
+  const sub = [al ? al.name : '', t ? t.name.replace(/^(Airbus|Boeing) /, '') : '', p.r].filter(Boolean).join(' · ') || 'Aircraft details unknown';
+  const { alt, spd } = planeCardValues(p);
+  let routeHTML = `<div class="pc-route unknown">${p.cs ? (rt === undefined ? 'Finding route…' : 'Route unknown') : 'No callsign'}</div>`;
+  if (rt) {
+    const { prog, left } = planeCardValues(p);
     const city = (code, o) => (AP[code] ? AP[code].city : (o && o.city) || '');
     routeHTML = `<div class="pc-route"><div class="pc-end"><b>${esc(rt.from)}</b><span>${esc(city(rt.from, rt.A))}</span></div>
-      <div class="pc-mid"><span>${esc(left || (rt.sure ? '' : 'unconfirmed'))}</span>${prog != null ? `<div class="pc-bar"><i style="width:${(prog * 100).toFixed(1)}%"></i><svg viewBox="-12 -12 24 24" style="left:calc(${(prog * 100).toFixed(1)}% - 7px)" aria-hidden="true"><path d="${PLANE_PATH}" transform="rotate(90)"/></svg></div>` : ''}</div>
+      <div class="pc-mid"><span class="pc-left">${esc(left)}</span>${prog != null ? `<div class="pc-bar"><i style="width:${(prog * 100).toFixed(1)}%"></i><svg viewBox="-12 -12 24 24" style="left:calc(${(prog * 100).toFixed(1)}% - 7px)" aria-hidden="true"><path d="${PLANE_PATH}" transform="rotate(90)"/></svg></div>` : ''}</div>
       <div class="pc-end r"><b>${esc(rt.to)}</b><span>${esc(city(rt.to, rt.B))}</span></div></div>`;
   }
   const wiki = t && t.wiki;
+  // keep the photo that's already showing if it's the same plane type
+  const oldPh = c.querySelector('.pc-ph'), keepPh = !!(oldPh && oldPh.classList.contains('loaded') && (oldPh.dataset.photo || '') === (wiki || ''));
   c.innerHTML = `<div class="pc-head">${photoBox(t || { wiki: '' }, 52).replace('class="ph"', 'class="ph pc-ph"')}
       <div class="pc-id">${flap((p.cs || p.r || p.hex).toUpperCase().slice(0, 8), 'sm')}<span class="muted">${esc(al ? al.no + ' · ' : '')}${esc(sub)}</span></div>
       <button class="pc-x" data-act="planeClose" aria-label="Close">${ICON.close}</button></div>
     ${routeHTML}
-    <div class="pc-foot"><span class="num"><b>${alt}</b> · ${spd}</span><span class="row" style="gap:6px"><button class="pc-follow${isTracked(p.hex) ? ' on' : ''}" data-act="planeTrack" aria-pressed="${isTracked(p.hex)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="${isTracked(p.hex) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>${isTracked(p.hex) ? 'Tracked' : 'Track'}</button><button class="pc-follow${TR.follow ? ' on' : ''}" data-act="planeFollow" aria-pressed="${TR.follow}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>${TR.follow ? 'Following' : 'Follow'}</button></span></div>`;
+    <div class="pc-foot"><span class="num"><b class="pc-alt">${alt}</b> · <span class="pc-spd">${spd}</span></span><span class="row" style="gap:6px"><button class="pc-follow${isTracked(p.hex) ? ' on' : ''}" data-act="planeTrack" aria-pressed="${isTracked(p.hex)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="${isTracked(p.hex) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>${isTracked(p.hex) ? 'Tracked' : 'Track'}</button><button class="pc-follow${TR.follow ? ' on' : ''}" data-act="planeFollow" aria-pressed="${TR.follow}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>${TR.follow ? 'Following' : 'Follow'}</button></span></div>`;
+  c.dataset.sig = sig;
+  c.classList.toggle('no-anim', !firstOpen);
   c.hidden = false;
-  if (wiki) fillPhotos(c);
+  if (keepPh) { const nph = c.querySelector('.pc-ph'); if (nph) nph.replaceWith(oldPh); }
+  else if (wiki) fillPhotos(c);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db.settings.traffic) fetchTraffic(); });
 window.SF_DEBUG = { TR, selectPlane };
