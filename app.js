@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.21';
+const VERSION = '1.22';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -494,7 +494,7 @@ function buildStyle() {
     { id: 'pr-ap', type: 'circle', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], paint: { 'circle-radius': 4.5, 'circle-color': '#FFD27A', 'circle-stroke-color': '#0B1220', 'circle-stroke-width': 1.5 } },
     { id: 'pr-lbl', type: 'symbol', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], layout: { 'text-field': ['get', 'code'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-variable-anchor': ['top', 'bottom', 'left', 'right'], 'text-radial-offset': 0.8, 'text-allow-overlap': true }, paint: { 'text-color': '#FFFFFF', 'text-halo-color': 'rgba(0,0,0,0.75)', 'text-halo-width': 1.4 } },
     { id: 'traffic-sel', type: 'circle', source: 'traffic', filter: ['==', ['get', 'sel'], 1], paint: { 'circle-radius': 16, 'circle-color': 'rgba(255,193,77,0.18)', 'circle-stroke-color': '#FFC14D', 'circle-stroke-width': 1.5 } },
-    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': 'tplane', 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-size': ['*', ['get', 'sz'], ['interpolate', ['linear'], ['zoom'], 4, 0.36, 8, 0.56, 11, 0.7]], 'symbol-sort-key': ['get', 'sel'] },
+    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': 'tplane', 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-size': ['interpolate', ['linear'], ['zoom'], 4, ['*', 0.36, ['get', 'sz']], 8, ['*', 0.56, ['get', 'sz']], 11, ['*', 0.7, ['get', 'sz']]], 'symbol-sort-key': ['get', 'sel'] },
       paint: { 'icon-color': ['case', ['==', ['get', 'sel'], 1], '#FFC14D', onImage || dark ? '#F3F7FF' : '#1B2B44'], 'icon-halo-color': onImage || dark ? 'rgba(4,10,20,0.85)' : 'rgba(255,255,255,0.95)', 'icon-halo-width': 1.6, 'icon-halo-blur': 0.3 } },
     { id: 'traffic-hit', type: 'circle', source: 'traffic', paint: { 'circle-radius': 14, 'circle-color': '#000', 'circle-opacity': 0.01 } }
   );
