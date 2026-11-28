@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.20';
+const VERSION = '1.21';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -452,7 +452,8 @@ function buildStyle() {
     lines: { type: 'geojson', data: lineData },
     aps: { type: 'geojson', data: apData },
     traffic: { type: 'geojson', data: trafficGeo() },
-    trail: { type: 'geojson', data: trailGeo() }
+    trail: { type: 'geojson', data: trailGeo() },
+    proute: { type: 'geojson', data: planeRouteGeo() }
   };
   const layers = [];
   if (flat) {
@@ -487,10 +488,14 @@ function buildStyle() {
         'text-opacity': ['interpolate', ['linear'], ['zoom'], 1.8, ['case', ['==', ['get', 'pri'], 0], 1, 0], 2.4, ['case', ['==', ['get', 'pri'], 0], 1, 0.9]] } }
   );
   layers.push(
-    { id: 'trail', type: 'line', source: 'trail', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFC14D', 'line-width': 2.2, 'line-opacity': 0.9 } },
+    { id: 'pr-glow', type: 'line', source: 'proute', filter: ['==', ['get', 'k'], 'flown'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFC14D', 'line-width': 9, 'line-blur': 6, 'line-opacity': 0.35 } },
+    { id: 'pr-flown', type: 'line', source: 'proute', filter: ['==', ['get', 'k'], 'flown'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFD27A', 'line-width': 2.6 } },
+    { id: 'pr-rest', type: 'line', source: 'proute', filter: ['==', ['get', 'k'], 'rest'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFD27A', 'line-width': 1.8, 'line-opacity': 0.85, 'line-dasharray': [1.2, 2.2] } },
+    { id: 'pr-ap', type: 'circle', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], paint: { 'circle-radius': 4.5, 'circle-color': '#FFD27A', 'circle-stroke-color': '#0B1220', 'circle-stroke-width': 1.5 } },
+    { id: 'pr-lbl', type: 'symbol', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], layout: { 'text-field': ['get', 'code'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-variable-anchor': ['top', 'bottom', 'left', 'right'], 'text-radial-offset': 0.8, 'text-allow-overlap': true }, paint: { 'text-color': '#FFFFFF', 'text-halo-color': 'rgba(0,0,0,0.75)', 'text-halo-width': 1.4 } },
     { id: 'traffic-sel', type: 'circle', source: 'traffic', filter: ['==', ['get', 'sel'], 1], paint: { 'circle-radius': 16, 'circle-color': 'rgba(255,193,77,0.18)', 'circle-stroke-color': '#FFC14D', 'circle-stroke-width': 1.5 } },
-    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': 'tplane', 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.42, 8, 0.62], 'symbol-sort-key': ['get', 'sel'] },
-      paint: { 'icon-color': ['case', ['==', ['get', 'sel'], 1], '#FFC14D', onImage || dark ? '#F3F7FF' : '#18324F'], 'icon-halo-color': onImage || dark ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.8)', 'icon-halo-width': 1 } },
+    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': 'tplane', 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-size': ['*', ['get', 'sz'], ['interpolate', ['linear'], ['zoom'], 4, 0.36, 8, 0.56, 11, 0.7]], 'symbol-sort-key': ['get', 'sel'] },
+      paint: { 'icon-color': ['case', ['==', ['get', 'sel'], 1], '#FFC14D', onImage || dark ? '#F3F7FF' : '#1B2B44'], 'icon-halo-color': onImage || dark ? 'rgba(4,10,20,0.85)' : 'rgba(255,255,255,0.95)', 'icon-halo-width': 1.6, 'icon-halo-blur': 0.3 } },
     { id: 'traffic-hit', type: 'circle', source: 'traffic', paint: { 'circle-radius': 14, 'circle-color': '#000', 'circle-opacity': 0.01 } }
   );
   return {
@@ -553,11 +558,13 @@ function adsbUrls(path) {
   return r ? [r + path] : ['https://api.adsb.lol' + path, 'https://api.airplanes.live' + path.replace('/v2/icao/', '/v2/hex/')];
 }
 const TR = { planes: new Map(), sel: null, follow: false, trail: [], routes: {}, timer: 0, glide: 0, busy: false, last: 0, soon: 0, note: '' };
+const PLANE_PATH = 'M0,-12 C0.9,-12 1.3,-10.6 1.3,-9 L1.3,-3.2 L11,2.2 L11,3.8 L1.3,1.4 L1,7.6 L4,9.8 L4,11 L0,10 L-4,11 L-4,9.8 L-1,7.6 L-1.3,1.4 L-11,3.8 L-11,2.2 L-1.3,-3.2 L-1.3,-9 C-1.3,-10.6 -0.9,-12 0,-12 Z M3.6,0.6 L5.4,1.6 L5.4,-0.2 Z M-3.6,0.6 L-5.4,1.6 L-5.4,-0.2 Z';
+const WIDE = /^(A3[3-5]|A38|B7[4-8]|B77|B78|A33|A34|A35|IL96|MD11)/i;
 function tplaneImage() {
   const S = 64, c = document.createElement('canvas'); c.width = S; c.height = S;
   const g = c.getContext('2d'); g.translate(S / 2, S / 2); g.scale(2.6, 2.6);
   g.fillStyle = '#fff';
-  g.fill(new Path2D('M0,-11 L1.6,-3.5 L10,2 L10,3.8 L1.6,1.6 L1.2,7.5 L4.2,9.6 L4.2,10.8 L0,9.8 L-4.2,10.8 L-4.2,9.6 L-1.2,7.5 L-1.6,1.6 L-10,3.8 L-10,2 L-1.6,-3.5 Z'));
+  g.fill(new Path2D(PLANE_PATH));
   return g.getImageData(0, 0, S, S);
 }
 function trafficGeo() {
@@ -567,19 +574,27 @@ function trafficGeo() {
     const dt = Math.min(30, (now - p.at) / 1000), d = (p.gs || 0) * 1.852 / 3600 * dt; // km
     const tr = (p.trk || 0) * RAD, lat = p.lat + (d / 111.2) * Math.cos(tr), lon = p.lon + (d / (111.2 * Math.max(0.1, Math.cos(p.lat * RAD)))) * Math.sin(tr);
     p.vlat = lat; p.vlon = lon;
-    feats.push({ type: 'Feature', properties: { hex, trk: p.trk || 0, sel: hex === TR.sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+    feats.push({ type: 'Feature', properties: { hex, trk: p.trk || 0, sel: hex === TR.sel ? 1 : 0, sz: WIDE.test(p.t || '') ? 1.3 : (/^(C1|P2|DA|SR2|PA|BE|H|EC|R44)/i.test(p.t || '') ? 0.7 : 1) }, geometry: { type: 'Point', coordinates: [lon, lat] } });
   });
   return { type: 'FeatureCollection', features: feats };
 }
-function trailGeo() {
-  const p = TR.sel && TR.planes.get(TR.sel);
-  const pts = TR.trail.slice(); if (p && p.vlat != null) pts.push([p.vlon, p.vlat]);
-  return { type: 'FeatureCollection', features: pts.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } }] : [] };
+function trailGeo() { return { type: 'FeatureCollection', features: [] }; }
+// The selected plane's route: solid from where it took off to where it is, dashed on to where it's going.
+function planeRouteGeo() {
+  const p = TR.sel && TR.planes.get(TR.sel), rt = p && TR.routes[p.cs];
+  if (!p || !rt || p.vlat == null) return { type: 'FeatureCollection', features: [] };
+  const A = AP[rt.from] || rt.A, B = AP[rt.to] || rt.B, here = { lat: p.vlat, lon: p.vlon };
+  const line = (x, y) => gcPoints(x, y, 48).map(([la, lo]) => [lo, la]);
+  const f = [];
+  if (A) f.push({ type: 'Feature', properties: { k: 'flown' }, geometry: { type: 'LineString', coordinates: line(A, here) } }, { type: 'Feature', properties: { k: 'ap', code: rt.from }, geometry: { type: 'Point', coordinates: [A.lon, A.lat] } });
+  if (B) f.push({ type: 'Feature', properties: { k: 'rest' }, geometry: { type: 'LineString', coordinates: line(here, B) } }, { type: 'Feature', properties: { k: 'ap', code: rt.to }, geometry: { type: 'Point', coordinates: [B.lon, B.lat] } });
+  return { type: 'FeatureCollection', features: f };
 }
 function trafficPaint() {
   if (!map || !mapReady) return;
   const s1 = map.getSource('traffic'), s2 = map.getSource('trail');
   if (s1) s1.setData(trafficGeo()); if (s2) s2.setData(trailGeo());
+  const s3 = map.getSource('proute'); if (s3) s3.setData(planeRouteGeo());
   if (TR.follow && TR.sel) { const p = TR.planes.get(TR.sel); if (p && p.vlat != null) map.easeTo({ center: [p.vlon, p.vlat], duration: 900, essential: true }); }
 }
 function trafficSoon() { clearTimeout(TR.soon); TR.soon = setTimeout(fetchTraffic, 350); }
@@ -612,7 +627,7 @@ async function fetchTraffic() {
     list.forEach((x) => {
       const hex = x.hex; seen.add(hex);
       const at = now - Math.min(30, x.seen_pos || x.seen || 0) * 1000;
-      TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', at });
+      TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
       if (hex === TR.sel) { TR.trail.push([x.lon, x.lat]); if (TR.trail.length > 200) TR.trail.shift(); }
     });
     TR.planes.forEach((p, hex) => { if (!seen.has(hex) && hex !== TR.sel) TR.planes.delete(hex); });
@@ -640,33 +655,63 @@ async function routeFor(p) {
     const r = await fetch((relayBase() || 'https://api.adsb.lol') + '/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: p.cs, lat: p.lat, lng: p.lon }] }) });
     const j = await r.json(); const x = Array.isArray(j) ? j[0] : null;
     const codes = x && (x._airport_codes_iata || x.airport_codes || '');
-    if (codes && codes !== 'unknown') { const parts = codes.split('-'); TR.routes[p.cs] = { from: parts[0], to: parts[parts.length - 1], sure: x.plausible !== false && x.plausible !== 0 }; }
+    if (codes && codes !== 'unknown') {
+      const parts = codes.split('-'), aps = (x._airports || x.airports || []);
+      const mk = (code) => { const o = aps.find((q) => q.iata === code); return o ? { code, lat: +o.lat, lon: +(o.lon != null ? o.lon : o.lng), city: o.location || o.name || code } : null; };
+      TR.routes[p.cs] = { from: parts[0], to: parts[parts.length - 1], A: mk(parts[0]), B: mk(parts[parts.length - 1]), sure: x.plausible !== false && x.plausible !== 0 };
+    }
   } catch (e) { /* route stays unknown */ }
   return TR.routes[p.cs];
 }
 function selectPlane(hex) {
   const p = TR.planes.get(hex); if (!p) return;
-  TR.sel = hex; TR.follow = false; TR.trail = [[p.lon, p.lat]];
+  TR.sel = hex; TR.follow = false; TR.trail = [];
+  document.body.classList.add('plane-open');
   trafficPaint(); paintPlaneCard();
-  routeFor(p).then(() => { if (TR.sel === hex) paintPlaneCard(); });
+  routeFor(p).then(() => { if (TR.sel === hex) { paintPlaneCard(); trafficPaint(); } });
 }
-function closePlane() { TR.sel = null; TR.follow = false; TR.trail = []; const c = $('#plane-card'); if (c) c.hidden = true; trafficPaint(); }
+function closePlane() { TR.sel = null; TR.follow = false; TR.trail = []; document.body.classList.remove('plane-open'); const c = $('#plane-card'); if (c) { c.hidden = true; c.innerHTML = ''; } trafficPaint(); }
+// Airline from the radio callsign (ICAO prefix) → name + the flight number people know
+const ICAO_AL = { BAW: ['BA', 'British Airways'], SHT: ['BA', 'British Airways'], EZY: ['U2', 'easyJet'], EJU: ['U2', 'easyJet'], EZS: ['DS', 'easyJet'], RYR: ['FR', 'Ryanair'], RUK: ['RK', 'Ryanair UK'], EXS: ['LS', 'Jet2'], TOM: ['BY', 'TUI'], VIR: ['VS', 'Virgin Atlantic'], LOG: ['LM', 'Loganair'], EIN: ['EI', 'Aer Lingus'], EAI: ['EI', 'Aer Lingus Regional'], WZZ: ['W6', 'Wizz Air'], WUK: ['W9', 'Wizz Air UK'], DLH: ['LH', 'Lufthansa'], AFR: ['AF', 'Air France'], KLM: ['KL', 'KLM'], IBE: ['IB', 'Iberia'], VLG: ['VY', 'Vueling'], AEA: ['UX', 'Air Europa'], TAP: ['TP', 'TAP'], SWR: ['LX', 'Swiss'], AUA: ['OS', 'Austrian'], SAS: ['SK', 'SAS'], FIN: ['AY', 'Finnair'], NAX: ['DY', 'Norwegian'], ITY: ['AZ', 'ITA Airways'], AEE: ['A3', 'Aegean'], THY: ['TK', 'Turkish Airlines'], PGT: ['PC', 'Pegasus'], MEA: ['ME', 'Middle East Airlines'], RJA: ['RJ', 'Royal Jordanian'], SVA: ['SV', 'Saudia'], UAE: ['EK', 'Emirates'], QTR: ['QR', 'Qatar Airways'], ETD: ['EY', 'Etihad'], GFA: ['GF', 'Gulf Air'], KAC: ['KU', 'Kuwait Airways'], OMA: ['WY', 'Oman Air'], FDB: ['FZ', 'flydubai'], ABY: ['G9', 'Air Arabia'], MSR: ['MS', 'EgyptAir'], RAM: ['AT', 'Royal Air Maroc'], ELY: ['LY', 'El Al'], AAL: ['AA', 'American'], UAL: ['UA', 'United'], DAL: ['DL', 'Delta'], ACA: ['AC', 'Air Canada'], WJA: ['WS', 'WestJet'], JBU: ['B6', 'JetBlue'], AIC: ['AI', 'Air India'], SIA: ['SQ', 'Singapore Airlines'], CPA: ['CX', 'Cathay Pacific'], QFA: ['QF', 'Qantas'], ANA: ['NH', 'ANA'], JAL: ['JL', 'Japan Airlines'], CCA: ['CA', 'Air China'], CES: ['MU', 'China Eastern'], CSN: ['CZ', 'China Southern'], KAL: ['KE', 'Korean Air'], ETH: ['ET', 'Ethiopian'], SAA: ['SA', 'South African'], LOT: ['LO', 'LOT'], CSA: ['OK', 'Czech Airlines'], BEL: ['SN', 'Brussels Airlines'], EWG: ['EW', 'Eurowings'], CFG: ['DE', 'Condor'], TVS: ['QS', 'Smartwings'], ROT: ['RO', 'TAROM'], BTI: ['BT', 'airBaltic'], ICE: ['FI', 'Icelandair'], AFL: ['SU', 'Aeroflot'], FDX: ['FX', 'FedEx'], UPS: ['5X', 'UPS'], DHK: ['D0', 'DHL'], BCS: ['QY', 'DHL'] };
+function airlineOfCs(cs) {
+  const m = String(cs || '').toUpperCase().match(/^([A-Z]{3})(\d[0-9A-Z]*)$/);
+  if (!m) return null;
+  const al = ICAO_AL[m[1]];
+  return al ? { name: al[1], no: al[0] + ' ' + m[2].replace(/^0+(?=\d)/, '') } : null;
+}
 function paintPlaneCard() {
   const c = $('#plane-card'), p = TR.sel && TR.planes.get(TR.sel);
   if (!c) return;
-  if (!p) { c.hidden = true; return; }
+  if (!p) { c.hidden = true; document.body.classList.remove('plane-open'); return; }
   const u = db.settings.units, rt = TR.routes[p.cs];
-  const alt = p.alt != null ? `${nf.format(p.alt)} ft` : '—';
-  const spd = u === 'nm' ? `${nf.format(p.gs)} kt` : u === 'mi' ? `${nf.format(p.gs * 1.15078)} mph` : `${nf.format(p.gs * 1.15078)} mph · ${nf.format(p.gs)} kt`;
-  const type = p.t ? (acType(p.t) || {}).name || p.t : '';
-  const apName = (code) => (AP[code] ? AP[code].city : code);
-  c.innerHTML = `<div class="between" style="gap:10px"><div style="min-width:0"><div class="row" style="gap:8px">${flap((p.cs || p.r || p.hex).toUpperCase().slice(0, 8), 'sm')}</div>
-      <div class="muted" style="font-size:12px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc([type, p.r].filter(Boolean).join(' · ') || 'Unknown aircraft')}</div></div>
-      <button class="round" data-act="planeClose" aria-label="Close" style="flex:none">${ICON.close}</button></div>
-    <div style="font-size:15px;font-weight:800;margin-top:8px">${rt ? `${esc(rt.from)} → ${esc(rt.to)} <span class="muted" style="font-size:12px;font-weight:600">${esc(apName(rt.from))} → ${esc(apName(rt.to))}${rt.sure ? '' : ' · unconfirmed'}</span>` : `<span class="muted" style="font-size:13px;font-weight:600">${p.cs ? 'Route unknown' : 'No callsign'}</span>`}</div>
-    <div style="display:grid;grid-template-columns:1fr 1.5fr;gap:8px;margin-top:8px"><div class="stat"><span class="lbl">Altitude</span><span class="big num" style="font-size:15px;white-space:nowrap">${alt}</span></div><div class="stat"><span class="lbl">Speed</span><span class="big num" style="font-size:15px">${spd}</span></div></div>
-    <button class="btn ${TR.follow ? '' : 'ghost'}" data-act="planeFollow" style="margin-top:8px;min-height:44px">${TR.follow ? 'Following — tap to stop' : 'Follow on map'}</button>`;
+  const al = airlineOfCs(p.cs), t = p.t ? (acType(p.t) || { name: p.t }) : null;
+  const sub = [al ? al.name : '', t ? t.name.replace(/^(Airbus|Boeing) /, '') : '', p.r].filter(Boolean).join(' · ') || 'Aircraft details unknown';
+  const climb = p.vr > 300 ? ' <span class="up" aria-label="climbing">↑</span>' : p.vr < -300 ? ' <span class="down" aria-label="descending">↓</span>' : '';
+  const alt = p.alt != null ? `${nf.format(Math.round(p.alt / 100) * 100)} ft${climb}` : '—';
+  const spd = u === 'nm' ? `${nf.format(p.gs)} kt` : `${nf.format(p.gs * 1.15078)} mph`;
+  let routeHTML = `<div class="pc-route unknown">${p.cs ? (rt === undefined ? 'Finding route…' : 'Route unknown') : 'No callsign'}</div>`;
+  if (rt) {
+    const A = AP[rt.from] || rt.A, B = AP[rt.to] || rt.B, here = { lat: p.vlat != null ? p.vlat : p.lat, lon: p.vlon != null ? p.vlon : p.lon };
+    let prog = null, left = '';
+    if (A && B) {
+      const tot = gcMiles(A, B), rem = gcMiles(here, B);
+      prog = Math.max(0, Math.min(1, 1 - rem / Math.max(1, tot)));
+      const hrs = p.gs > 60 ? rem / (p.gs * 1.15078) : null;
+      left = `${hrs != null ? durStr(hrs * 3600000) + ' · ' : ''}${nf.format(u === 'nm' ? rem * 0.868976 : rem)} ${u === 'nm' ? 'nm' : 'mi'} left`;
+    }
+    const city = (code, o) => (AP[code] ? AP[code].city : (o && o.city) || '');
+    routeHTML = `<div class="pc-route"><div class="pc-end"><b>${esc(rt.from)}</b><span>${esc(city(rt.from, rt.A))}</span></div>
+      <div class="pc-mid"><span>${esc(left || (rt.sure ? '' : 'unconfirmed'))}</span>${prog != null ? `<div class="pc-bar"><i style="width:${(prog * 100).toFixed(1)}%"></i><svg viewBox="-12 -12 24 24" style="left:calc(${(prog * 100).toFixed(1)}% - 7px)" aria-hidden="true"><path d="${PLANE_PATH}" transform="rotate(90)"/></svg></div>` : ''}</div>
+      <div class="pc-end r"><b>${esc(rt.to)}</b><span>${esc(city(rt.to, rt.B))}</span></div></div>`;
+  }
+  const wiki = t && t.wiki;
+  c.innerHTML = `<div class="pc-head">${photoBox(t || { wiki: '' }, 52).replace('class="ph"', 'class="ph pc-ph"')}
+      <div class="pc-id">${flap((p.cs || p.r || p.hex).toUpperCase().slice(0, 8), 'sm')}<span class="muted">${esc(al ? al.no + ' · ' : '')}${esc(sub)}</span></div>
+      <button class="pc-x" data-act="planeClose" aria-label="Close">${ICON.close}</button></div>
+    ${routeHTML}
+    <div class="pc-foot"><span class="num"><b>${alt}</b> · ${spd}</span><button class="pc-follow${TR.follow ? ' on' : ''}" data-act="planeFollow" aria-pressed="${TR.follow}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>${TR.follow ? 'Following' : 'Follow'}</button></div>`;
   c.hidden = false;
+  if (wiki) fillPhotos(c);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db.settings.traffic) fetchTraffic(); });
 window.SF_DEBUG = { TR, selectPlane };
