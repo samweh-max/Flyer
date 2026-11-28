@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.26';
+const VERSION = '1.27';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -417,39 +417,62 @@ const gateStr = (g) => (g && String(g).trim() ? String(g).trim().toUpperCase().s
 /* ---------- Theme ---------- */
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 const currentTheme = () => (db.settings.theme === 'system' ? (mq.matches ? 'dark' : 'light') : db.settings.theme);
-/* ---------- Space behind the globe: a starfield drawn once, drifting a little as you turn the globe ---------- */
-function starfield() {
-  const S = 1024, c = document.createElement('canvas'); c.width = S; c.height = S;
-  const g = c.getContext('2d');
-  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  // a faint band of the Milky Way
-  const band = g.createLinearGradient(0, S * 0.15, S, S * 0.85);
-  band.addColorStop(0, 'rgba(120,140,200,0)'); band.addColorStop(0.45, 'rgba(120,140,200,0.05)'); band.addColorStop(0.5, 'rgba(160,150,210,0.08)'); band.addColorStop(0.55, 'rgba(120,140,200,0.05)'); band.addColorStop(1, 'rgba(120,140,200,0)');
-  g.fillStyle = band; g.fillRect(0, 0, S, S);
-  const tints = ['255,255,255', '255,255,255', '255,255,255', '200,215,255', '255,236,210', '210,225,255'];
-  const dot = (x, y, r, a, tint) => {
-    for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) { // wrap so the tile repeats seamlessly
-      const px = x + dx, py = y + dy; if (px < -6 || px > S + 6 || py < -6 || py > S + 6) continue;
-      if (r > 1.1) { const h = g.createRadialGradient(px, py, 0, px, py, r * 3); h.addColorStop(0, `rgba(${tint},${a * 0.35})`); h.addColorStop(1, `rgba(${tint},0)`); g.fillStyle = h; g.beginPath(); g.arc(px, py, r * 3, 0, Math.PI * 2); g.fill(); }
-      g.fillStyle = `rgba(${tint},${a})`; g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill();
-    }
-  };
-  for (let i = 0; i < 900; i++) dot(rnd() * S, rnd() * S, 0.35 + rnd() * 0.5, 0.25 + rnd() * 0.45, tints[(rnd() * tints.length) | 0]);
-  for (let i = 0; i < 160; i++) dot(rnd() * S, rnd() * S, 0.8 + rnd() * 0.6, 0.55 + rnd() * 0.35, tints[(rnd() * tints.length) | 0]);
-  for (let i = 0; i < 14; i++) dot(rnd() * S, rnd() * S, 1.4 + rnd() * 0.7, 0.9, tints[(rnd() * tints.length) | 0]);
-  return c.toDataURL('image/png');
+/* ---------- Space behind the globe ----------
+   Stars are fixed points on a huge sphere around the Earth and are drawn with the same camera as the
+   globe: turning the globe turns the sky with it, at the rate a real camera orbiting the Earth would see. */
+// ~26,000 points on the sky sphere: with the map's narrow camera only a small patch of sky is ever on
+// screen, so it needs this many for a few hundred to show at once. Stored compactly for speed.
+const RAD_ = Math.PI / 180;
+const STARS = (() => {
+  let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const N = 22000, M = 9000, T = N + M;
+  const P = new Float32Array(T * 3), R = new Float32Array(T), A = new Float32Array(T), C = new Uint8Array(T);
+  for (let i = 0; i < N; i++) {
+    const z = rnd() * 2 - 1, t = rnd() * Math.PI * 2, r = Math.sqrt(1 - z * z), m = Math.pow(rnd(), 5);
+    P[i * 3] = r * Math.cos(t); P[i * 3 + 1] = r * Math.sin(t); P[i * 3 + 2] = z;
+    R[i] = 0.4 + m * 1.15; A[i] = 0.22 + m * 0.7; C[i] = (rnd() * 6) | 0;
+  }
+  // the Milky Way: faint stars gathered along a tilted great circle
+  const tilt = 62 * RAD_;
+  for (let k = 0; k < M; k++) {
+    const i = N + k, t = rnd() * Math.PI * 2, off = (rnd() + rnd() + rnd() - 1.5) * 0.18;
+    const x = Math.cos(t) * Math.cos(off), y = Math.sin(t) * Math.cos(off), z = Math.sin(off);
+    P[i * 3] = x; P[i * 3 + 1] = y * Math.cos(tilt) - z * Math.sin(tilt); P[i * 3 + 2] = y * Math.sin(tilt) + z * Math.cos(tilt);
+    R[i] = 0.28 + rnd() * 0.3; A[i] = 0.07 + rnd() * 0.16; C[i] = 6;
+  }
+  return { P, R, A, C, T, tints: ['255,255,255', '255,255,255', '255,255,255', '205,218,255', '255,238,214', '220,230,255', '200,210,255'] };
+})();
+let starRaf = 0;
+function drawStars() {
+  starRaf = 0;
+  const cv = $('#stars'); if (!cv || !map) return;
+  const W = cv.clientWidth, H = cv.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const c = map.getCenter(), lat = c.lat * RAD, lon = c.lng * RAD;
+  let cx = W / 2, cy = H / 2; try { const p = map.project(c); cx = p.x; cy = p.y; } catch (e) { /* use the middle */ }
+  // the map's camera: looking at the Earth's centre from above the map centre
+  const fovDeg = (map.transform && map.transform.fov) || 36.87;
+  const f = (H / 2) / Math.tan(fovDeg * RAD / 2);
+  const cl = Math.cos(lat), sl = Math.sin(lat), co = Math.cos(lon), so = Math.sin(lon);
+  const vx = -cl * co, vy = -cl * so, vz = -sl;          // looking direction
+  const ex = -so, ey = co;                                 // screen right (east)
+  const nx = -sl * co, ny = -sl * so, nz = cl;             // screen up (north)
+  const { P, R, A, C, T, tints } = STARS;
+  for (let i = 0; i < T; i++) {
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2], d = x * vx + y * vy + z * vz;
+    if (d < 0.5) continue;
+    const sx = cx + ((x * ex + y * ey) / d) * f, sy = cy - ((x * nx + y * ny + z * nz) / d) * f;
+    if (sx < -4 || sx > W + 4 || sy < -4 || sy > H + 4) continue;
+    const r = R[i], al = A[i], tint = tints[C[i]];
+    if (r > 1.3) { g.fillStyle = `rgba(${tint},${(al * 0.12).toFixed(3)})`; g.beginPath(); g.arc(sx, sy, r * 2.4, 0, 6.2832); g.fill(); }
+    g.fillStyle = `rgba(${tint},${al.toFixed(3)})`;
+    if (r < 0.6) g.fillRect(sx - r, sy - r, r * 2, r * 2); else { g.beginPath(); g.arc(sx, sy, r, 0, 6.2832); g.fill(); }
+  }
 }
-let starsReady = false;
-function applyStars() {
-  const el = $('#map'); if (!el) return;
-  if (!starsReady) { try { const u = starfield(); el.style.backgroundImage = `url("${u}"), url("${u}"), radial-gradient(ellipse at 50% 40%, #0B1530 0%, #050A18 55%, #02040A 100%)`; starsReady = true; } catch (e) { return; } }
-}
-function driftStars() {
-  if (!map || !starsReady) return;
-  const c = map.getCenter(), el = $('#map');
-  // a slow parallax: the sky turns a little as the globe does
-  el.style.backgroundPosition = `${(-c.lng * 2.2).toFixed(1)}px ${(c.lat * 2.2).toFixed(1)}px, ${(-c.lng * 1.1).toFixed(1)}px ${(c.lat * 1.1).toFixed(1)}px, 0 0`;
-}
+function queueStars() { if (!starRaf) starRaf = requestAnimationFrame(drawStars); }
+function applyStars() { /* drawn by drawStars() on every camera move */ }
+function driftStars() { queueStars(); }
 function applyTheme() {
   const t = currentTheme();
   document.documentElement.dataset.theme = t;
@@ -549,7 +572,7 @@ function initMap() {
   styleKey = globeMode() + currentTheme();
   if (map.touchZoomRotate && map.touchZoomRotate.disableRotation) map.touchZoomRotate.disableRotation();
   applyStars();
-  map.on('move', driftStars);
+  map.on('move', queueStars); map.on('resize', queueStars);
   map.on('load', () => { mapReady = true; driftStars(); if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); if (db.settings.traffic) fetchTraffic(); });
   map.on('click', 'ap-hit', (e) => {
     const ft = e.features && e.features[0]; const code = ft && ft.properties && ft.properties.code;
