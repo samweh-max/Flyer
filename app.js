@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.28';
+const VERSION = '1.29';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -601,6 +601,14 @@ function initMap() {
   const addPlaneImgs = () => { ['tplane', 'tplane-sel'].forEach((id) => { if (!map.hasImage(id)) map.addImage(id, tplaneImage(id === 'tplane-sel'), { pixelRatio: 2 }); }); };
   map.on('styleimagemissing', (e) => { if (e.id === 'tplane' || e.id === 'tplane-sel') addPlaneImgs(); });
   map.on('style.load', () => { addPlaneImgs(); trafficPaint(); });
+  // Tapping empty map closes whatever is open (a plane's card, then an airport's card)
+  map.on('click', (e) => {
+    let hit = [];
+    try { hit = map.queryRenderedFeatures([[e.point.x - 12, e.point.y - 12], [e.point.x + 12, e.point.y + 12]], { layers: ['traffic-hit', 'ap-hit'].filter((l) => map.getLayer(l)) }); } catch (err) { hit = []; }
+    if (hit.length) return;
+    if (TR.sel) { closePlane(); return; }
+    if (location.hash.startsWith('#/airport/')) location.hash = prevHash && !prevHash.startsWith('#/airport') ? prevHash : '#/';
+  });
   map.on('click', 'traffic-hit', (e) => { const ft = e.features && e.features[0]; if (ft) selectPlane(ft.properties.hex); });
   map.on('moveend', () => { if (db.settings.traffic) trafficSoon(); });
   map.on('error', (e) => {
