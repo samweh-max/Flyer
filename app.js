@@ -1,7 +1,7 @@
 /* Samflyer v1 — a personal Flighty-style flight tracker. Everything is stored on this device. */
 (() => {
 'use strict';
-const VERSION = '1.22';
+const VERSION = '1.23';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,7 +24,7 @@ function normalise(d) {
   d = d || {};
   const s = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
   s.alerts = Object.assign({}, DEFAULT_SETTINGS.alerts, (d.settings && d.settings.alerts) || {});
-  return { flights: Array.isArray(d.flights) ? d.flights : [], settings: s, usage: d.usage || { month: '', units: 0 }, airports: d.airports || {}, alerts: Array.isArray(d.alerts) ? d.alerts.slice(0, 200) : [] };
+  return { flights: Array.isArray(d.flights) ? d.flights : [], settings: s, usage: d.usage || { month: '', units: 0 }, airports: d.airports || {}, alerts: Array.isArray(d.alerts) ? d.alerts.slice(0, 200) : [], tracked: Array.isArray(d.tracked) ? d.tracked : [] };
 }
 function load() { try { return normalise(JSON.parse(localStorage.getItem(KEY))); } catch (e) { return normalise({}); } }
 let db = load();
@@ -493,9 +493,10 @@ function buildStyle() {
     { id: 'pr-rest', type: 'line', source: 'proute', filter: ['==', ['get', 'k'], 'rest'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#FFD27A', 'line-width': 1.8, 'line-opacity': 0.85, 'line-dasharray': [1.2, 2.2] } },
     { id: 'pr-ap', type: 'circle', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], paint: { 'circle-radius': 4.5, 'circle-color': '#FFD27A', 'circle-stroke-color': '#0B1220', 'circle-stroke-width': 1.5 } },
     { id: 'pr-lbl', type: 'symbol', source: 'proute', filter: ['==', ['get', 'k'], 'ap'], layout: { 'text-field': ['get', 'code'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-variable-anchor': ['top', 'bottom', 'left', 'right'], 'text-radial-offset': 0.8, 'text-allow-overlap': true }, paint: { 'text-color': '#FFFFFF', 'text-halo-color': 'rgba(0,0,0,0.75)', 'text-halo-width': 1.4 } },
-    { id: 'traffic-sel', type: 'circle', source: 'traffic', filter: ['==', ['get', 'sel'], 1], paint: { 'circle-radius': 16, 'circle-color': 'rgba(255,193,77,0.18)', 'circle-stroke-color': '#FFC14D', 'circle-stroke-width': 1.5 } },
-    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': 'tplane', 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-size': ['interpolate', ['linear'], ['zoom'], 4, ['*', 0.36, ['get', 'sz']], 8, ['*', 0.56, ['get', 'sz']], 11, ['*', 0.7, ['get', 'sz']]], 'symbol-sort-key': ['get', 'sel'] },
-      paint: { 'icon-color': ['case', ['==', ['get', 'sel'], 1], '#FFC14D', onImage || dark ? '#F3F7FF' : '#1B2B44'], 'icon-halo-color': onImage || dark ? 'rgba(4,10,20,0.85)' : 'rgba(255,255,255,0.95)', 'icon-halo-width': 1.6, 'icon-halo-blur': 0.3 } },
+    { id: 'traffic-sel', type: 'circle', source: 'traffic', filter: ['==', ['get', 'sel'], 1], paint: { 'circle-radius': 13, 'circle-color': 'rgba(255,193,77,0.12)', 'circle-stroke-color': 'rgba(255,193,77,0.7)', 'circle-stroke-width': 1 } },
+    { id: 'traffic', type: 'symbol', source: 'traffic', layout: { 'icon-image': ['case', ['==', ['get', 'sel'], 1], 'tplane-sel', 'tplane'], 'icon-rotate': ['get', 'trk'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 4, ['*', 0.34, ['get', 'sz']], 8, ['*', 0.48, ['get', 'sz']], 12, ['*', 0.62, ['get', 'sz']]], 'symbol-sort-key': ['get', 'sel'] },
+      paint: { 'icon-opacity': ['case', ['==', ['get', 'sel'], 1], 1, 0.9] } },
     { id: 'traffic-hit', type: 'circle', source: 'traffic', paint: { 'circle-radius': 14, 'circle-color': '#000', 'circle-opacity': 0.01 } }
   );
   return {
@@ -514,15 +515,16 @@ function initMap() {
   } catch (e) { map = null; $('#map-fallback').textContent = "This phone can't draw the 3D map"; $('#map-fallback').style.display = 'block'; return; }
   styleKey = globeMode() + currentTheme();
   if (map.touchZoomRotate && map.touchZoomRotate.disableRotation) map.touchZoomRotate.disableRotation();
-  map.on('load', () => { mapReady = true; if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); });
+  map.on('load', () => { mapReady = true; if (lastRoutes) drawRoutes(lastRoutes.routes, lastRoutes.opts); if (db.settings.traffic) fetchTraffic(); });
   map.on('click', 'ap-hit', (e) => {
     const ft = e.features && e.features[0]; const code = ft && ft.properties && ft.properties.code;
     if (!code || !AP[code]) return;
     if (location.hash === '#/airport/' + code) location.hash = prevHash && !prevHash.startsWith('#/airport') ? prevHash : '#/';
     else location.hash = '#/airport/' + code;
   });
-  map.on('styleimagemissing', (e) => { if (e.id === 'tplane' && !map.hasImage('tplane')) map.addImage('tplane', tplaneImage(), { sdf: true }); });
-  map.on('style.load', () => { if (!map.hasImage('tplane')) map.addImage('tplane', tplaneImage(), { sdf: true }); trafficPaint(); });
+  const addPlaneImgs = () => { ['tplane', 'tplane-sel'].forEach((id) => { if (!map.hasImage(id)) map.addImage(id, tplaneImage(id === 'tplane-sel'), { pixelRatio: 2 }); }); };
+  map.on('styleimagemissing', (e) => { if (e.id === 'tplane' || e.id === 'tplane-sel') addPlaneImgs(); });
+  map.on('style.load', () => { addPlaneImgs(); trafficPaint(); });
   map.on('click', 'traffic-hit', (e) => { const ft = e.features && e.features[0]; if (ft) selectPlane(ft.properties.hex); });
   map.on('moveend', () => { if (db.settings.traffic) trafficSoon(); });
   map.on('error', (e) => {
@@ -550,21 +552,27 @@ function planeEl() {
 const ICON_COPY = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 const RELAY_CODE = "// Samflyer live-planes relay: paste into a Cloudflare Worker (free plan).\n// Passes on only the plane requests the app needs, adds the header iPhone Safari\n// requires (CORS), and tries several free feeds in turn if one is busy (429).\n// No keys, nothing stored.\nconst FEEDS = [\n  { base: 'https://api.adsb.lol', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/icao/${h}` },\n  { base: 'https://api.airplanes.live', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://opendata.adsb.fi/api', point: (a, o, r) => `/v2/lat/${a}/lon/${o}/dist/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://api.adsb.one', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` }\n];\nconst CORS = {\n  'Access-Control-Allow-Origin': '*',\n  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',\n  'Access-Control-Allow-Headers': 'Content-Type',\n  'Access-Control-Max-Age': '86400'\n};\nconst json = (body, status = 200) => new Response(body, { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });\nasync function tryFeeds(pathFor) {\n  let last = 502;\n  // start at a random feed so no single one gets every request\n  const start = Math.floor(Math.random() * 2);\n  for (let i = 0; i < FEEDS.length; i++) {\n    const f = FEEDS[(start + i) % FEEDS.length];\n    try {\n      const res = await fetch(f.base + pathFor(f), { headers: { 'User-Agent': 'samflyer-relay', Accept: 'application/json' } });\n      if (res.ok) {\n        const txt = await res.text();\n        if (txt.trim().startsWith('{')) return json(txt);\n      }\n      last = res.status;\n    } catch (e) { last = 502; }\n  }\n  return json(JSON.stringify({ error: 'all feeds busy', status: last }), last === 429 ? 429 : 502);\n}\nexport default {\n  async fetch(req) {\n    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });\n    const p = new URL(req.url).pathname;\n    if (p === '/') return new Response('Samflyer relay OK v2', { headers: CORS });\n    let m = p.match(/^\\/v2\\/point\\/(-?[\\d.]+)\\/(-?[\\d.]+)\\/(\\d+)$/);\n    if (m) return tryFeeds((f) => f.point(m[1], m[2], Math.min(250, +m[3])));\n    m = p.match(/^\\/v2\\/(?:icao|hex)\\/([0-9a-fA-F,]{6,})$/);\n    if (m) return tryFeeds((f) => f.hex(m[1]));\n    if (p === '/api/0/routeset' && req.method === 'POST') {\n      try {\n        const res = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'samflyer-relay' }, body: (await req.text()).slice(0, 4000) });\n        return json(await res.text(), res.status);\n      } catch (e) { return json('[]', 502); }\n    }\n    return new Response('Not allowed', { status: 404, headers: CORS });\n  }\n};\n";
 const RELAY_CODE_DENO = "// Samflyer live-planes relay for Deno Deploy (free): paste into a Playground's main.ts.\n// Passes on only the plane requests the app needs, adds the header iPhone Safari\n// requires (CORS), and tries several free feeds in turn if one is busy (429).\n// No keys, nothing stored.\nconst FEEDS = [\n  { base: 'https://api.adsb.lol', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/icao/${h}` },\n  { base: 'https://api.airplanes.live', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://opendata.adsb.fi/api', point: (a, o, r) => `/v2/lat/${a}/lon/${o}/dist/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://api.adsb.one', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` }\n];\nconst CORS = {\n  'Access-Control-Allow-Origin': '*',\n  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',\n  'Access-Control-Allow-Headers': 'Content-Type',\n  'Access-Control-Max-Age': '86400'\n};\nconst json = (body, status = 200) => new Response(body, { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });\nasync function tryFeeds(pathFor) {\n  let last = 502;\n  // start at a random feed so no single one gets every request\n  const start = Math.floor(Math.random() * 2);\n  for (let i = 0; i < FEEDS.length; i++) {\n    const f = FEEDS[(start + i) % FEEDS.length];\n    try {\n      const res = await fetch(f.base + pathFor(f), { headers: { 'User-Agent': 'samflyer-relay', Accept: 'application/json' } });\n      if (res.ok) {\n        const txt = await res.text();\n        if (txt.trim().startsWith('{')) return json(txt);\n      }\n      last = res.status;\n    } catch (e) { last = 502; }\n  }\n  return json(JSON.stringify({ error: 'all feeds busy', status: last }), last === 429 ? 429 : 502);\n}\nasync function handle(req) {\n    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });\n    const p = new URL(req.url).pathname;\n    if (p === '/') return new Response('Samflyer relay OK v2', { headers: CORS });\n    let m = p.match(/^\\/v2\\/point\\/(-?[\\d.]+)\\/(-?[\\d.]+)\\/(\\d+)$/);\n    if (m) return tryFeeds((f) => f.point(m[1], m[2], Math.min(250, +m[3])));\n    m = p.match(/^\\/v2\\/(?:icao|hex)\\/([0-9a-fA-F,]{6,})$/);\n    if (m) return tryFeeds((f) => f.hex(m[1]));\n    if (p === '/api/0/routeset' && req.method === 'POST') {\n      try {\n        const res = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'samflyer-relay' }, body: (await req.text()).slice(0, 4000) });\n        return json(await res.text(), res.status);\n      } catch (e) { return json('[]', 502); }\n    }\n    return new Response('Not allowed', { status: 404, headers: CORS });\n}\nDeno.serve(handle);\n";
-const RELAY_CODE_VERCEL = "// Samflyer live-planes relay for Vercel (free Hobby plan).\n// Passes on only the plane requests the app needs, adds the header iPhone Safari\n// requires (CORS), and tries several free feeds in turn if one is busy (429).\n// No keys, nothing stored.\nconst FEEDS = [\n  { base: 'https://api.adsb.lol', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/icao/${h}` },\n  { base: 'https://api.airplanes.live', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://opendata.adsb.fi/api', point: (a, o, r) => `/v2/lat/${a}/lon/${o}/dist/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://api.adsb.one', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` }\n];\nfunction cors(res) {\n  res.setHeader('Access-Control-Allow-Origin', '*');\n  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');\n  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');\n  res.setHeader('Access-Control-Max-Age', '86400');\n}\nfunction send(res, status, body, type = 'application/json') {\n  res.statusCode = status;\n  res.setHeader('Content-Type', type);\n  res.setHeader('Cache-Control', 'no-store');\n  res.end(body);\n}\nasync function tryFeeds(res, pathFor) {\n  let last = 502;\n  const start = Math.floor(Math.random() * 2);\n  for (let i = 0; i < FEEDS.length; i++) {\n    const f = FEEDS[(start + i) % FEEDS.length];\n    try {\n      const r = await fetch(f.base + pathFor(f), { headers: { 'User-Agent': 'samflyer-relay', Accept: 'application/json' } });\n      if (r.ok) { const txt = await r.text(); if (txt.trim().startsWith('{')) return send(res, 200, txt); }\n      last = r.status;\n    } catch (e) { last = 502; }\n  }\n  return send(res, last === 429 ? 429 : 502, JSON.stringify({ error: 'all feeds busy', status: last }));\n}\nmodule.exports = async (req, res) => {\n  cors(res);\n  if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end(); }\n  // The path arrives as ?path=\u2026 from vercel.json; fall back to the address itself if not.\n  const q = req.query || {};\n  let p = String(q.path || '');\n  if (!p || p.includes(':rest')) { const rest = Array.isArray(q.rest) ? q.rest.join('/') : q.rest; p = rest ? '/v2/' + rest : new URL(req.url, 'http://x').pathname; }\n  if (p === '/api/relay') p = '/';\n  if (p === '/' || p === '') return send(res, 200, 'Samflyer relay OK v2', 'text/plain');\n  let m = p.match(/^\\/v2\\/point\\/(-?[\\d.]+)\\/(-?[\\d.]+)\\/(\\d+)$/);\n  if (m) return tryFeeds(res, (f) => f.point(m[1], m[2], Math.min(250, +m[3])));\n  m = p.match(/^\\/v2\\/(?:icao|hex)\\/([0-9a-fA-F,]{6,})$/);\n  if (m) return tryFeeds(res, (f) => f.hex(m[1]));\n  if (p === '/api/0/routeset' && req.method === 'POST') {\n    try {\n      const body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});\n      const r = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'samflyer-relay' }, body: body.slice(0, 4000) });\n      return send(res, r.status, await r.text());\n    } catch (e) { return send(res, 502, '[]'); }\n  }\n  return send(res, 404, 'Not allowed', 'text/plain');\n};\n";
-const RELAY_VERCEL_JSON = "{\n  \"rewrites\": [\n    { \"source\": \"/\", \"destination\": \"/api/relay?path=/\" },\n    { \"source\": \"/v2/:rest*\", \"destination\": \"/api/relay?path=/v2/:rest*\" },\n    { \"source\": \"/api/0/routeset\", \"destination\": \"/api/relay?path=/api/0/routeset\" }\n  ]\n}\n";
+const RELAY_CODE_VERCEL = "// Samflyer live-planes relay for Vercel (free Hobby plan).\n// Passes on only the plane requests the app needs, adds the header iPhone Safari\n// requires (CORS), and tries several free feeds in turn if one is busy (429).\n// No keys, nothing stored.\nconst FEEDS = [\n  { base: 'https://api.adsb.lol', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/icao/${h}` },\n  { base: 'https://api.airplanes.live', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://opendata.adsb.fi/api', point: (a, o, r) => `/v2/lat/${a}/lon/${o}/dist/${r}`, hex: (h) => `/v2/hex/${h}` },\n  { base: 'https://api.adsb.one', point: (a, o, r) => `/v2/point/${a}/${o}/${r}`, hex: (h) => `/v2/hex/${h}` }\n];\nfunction cors(res) {\n  res.setHeader('Access-Control-Allow-Origin', '*');\n  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');\n  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');\n  res.setHeader('Access-Control-Max-Age', '86400');\n}\nfunction send(res, status, body, type = 'application/json') {\n  res.statusCode = status;\n  res.setHeader('Content-Type', type);\n  res.setHeader('Cache-Control', 'no-store');\n  res.end(body);\n}\nasync function tryFeeds(res, pathFor) {\n  let last = 502;\n  const start = Math.floor(Math.random() * 2);\n  for (let i = 0; i < FEEDS.length; i++) {\n    const f = FEEDS[(start + i) % FEEDS.length];\n    try {\n      const r = await fetch(f.base + pathFor(f), { headers: { 'User-Agent': 'samflyer-relay', Accept: 'application/json' } });\n      if (r.ok) { const txt = await r.text(); if (txt.trim().startsWith('{')) return send(res, 200, txt); }\n      last = r.status;\n    } catch (e) { last = 502; }\n  }\n  return send(res, last === 429 ? 429 : 502, JSON.stringify({ error: 'all feeds busy', status: last }));\n}\n// Where a flight is going, from its callsign. Tries adsb.lol, then hexdb.io. Answers {from:{code,city,lat,lon}, to:{\u2026}}.\nasync function getJSON(u, init) { const r = await fetch(u, init); if (!r.ok) throw new Error(String(r.status)); return r.json(); }\nasync function airportInfo(iata) {\n  try {\n    const a = await getJSON('https://hexdb.io/api/v1/airport/iata/' + encodeURIComponent(iata), { headers: { 'User-Agent': 'samflyer-relay' } });\n    if (a && a.latitude != null) return { code: iata, city: a.region_name || a.airport || iata, name: a.airport || '', lat: +a.latitude, lon: +a.longitude };\n  } catch (e) { /* unknown airport */ }\n  return { code: iata };\n}\nasync function route(res, cs, lat, lon) {\n  try {\n    const j = await getJSON('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'samflyer-relay' }, body: JSON.stringify({ planes: [{ callsign: cs, lat: +lat || 0, lng: +lon || 0 }] }) });\n    const x = Array.isArray(j) ? j[0] : null, codes = x && (x._airport_codes_iata || '');\n    if (codes && codes !== 'unknown' && codes.includes('-')) {\n      const parts = codes.split('-'), aps = x._airports || [];\n      const mk = (code) => { const o = aps.find((a) => a.iata === code); return o ? { code, city: o.location || o.name || code, name: o.name || '', lat: +o.lat, lon: +(o.lon != null ? o.lon : o.lng) } : null; };\n      const from = mk(parts[0]) || await airportInfo(parts[0]), to = mk(parts[parts.length - 1]) || await airportInfo(parts[parts.length - 1]);\n      return send(res, 200, JSON.stringify({ from, to, sure: x.plausible !== false && x.plausible !== 0, src: 'adsb.lol' }));\n    }\n  } catch (e) { /* try the next source */ }\n  try {\n    const r = await fetch('https://hexdb.io/callsign-route-iata?callsign=' + encodeURIComponent(cs), { headers: { 'User-Agent': 'samflyer-relay' } });\n    const txt = (await r.text()).trim();\n    if (r.ok && /^[A-Z0-9]{3}(-[A-Z0-9]{3})+$/.test(txt)) {\n      const parts = txt.split('-');\n      const [from, to] = await Promise.all([airportInfo(parts[0]), airportInfo(parts[parts.length - 1])]);\n      return send(res, 200, JSON.stringify({ from, to, sure: true, src: 'hexdb' }));\n    }\n  } catch (e) { /* no route */ }\n  return send(res, 404, JSON.stringify({ error: 'route unknown' }));\n}\nmodule.exports = async (req, res) => {\n  cors(res);\n  if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end(); }\n  // The path arrives as ?path=\u2026 from vercel.json; fall back to the address itself if not.\n  const q = req.query || {};\n  let p = String(q.path || '');\n  if (!p || p.includes(':rest')) { const rest = Array.isArray(q.rest) ? q.rest.join('/') : q.rest; p = rest ? '/v2/' + rest : new URL(req.url, 'http://x').pathname; }\n  if (p === '/api/relay') p = '/';\n  if (p === '/' || p === '') return send(res, 200, 'Samflyer relay OK v3', 'text/plain');\n  let rm = p.match(/^\\/route\\/([A-Za-z0-9]{2,8})$/);\n  if (rm) return route(res, rm[1].toUpperCase(), q.lat, q.lon);\n  let m = p.match(/^\\/v2\\/point\\/(-?[\\d.]+)\\/(-?[\\d.]+)\\/(\\d+)$/);\n  if (m) return tryFeeds(res, (f) => f.point(m[1], m[2], Math.min(250, +m[3])));\n  m = p.match(/^\\/v2\\/(?:icao|hex)\\/([0-9a-fA-F,]{6,})$/);\n  if (m) return tryFeeds(res, (f) => f.hex(m[1]));\n  if (p === '/api/0/routeset' && req.method === 'POST') {\n    try {\n      const body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});\n      const r = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'samflyer-relay' }, body: body.slice(0, 4000) });\n      return send(res, r.status, await r.text());\n    } catch (e) { return send(res, 502, '[]'); }\n  }\n  return send(res, 404, 'Not allowed', 'text/plain');\n};\n";
+const RELAY_VERCEL_JSON = "{\n  \"rewrites\": [\n    { \"source\": \"/\", \"destination\": \"/api/relay?path=/\" },\n    { \"source\": \"/v2/:rest*\", \"destination\": \"/api/relay?path=/v2/:rest*\" },\n    { \"source\": \"/api/0/routeset\", \"destination\": \"/api/relay?path=/api/0/routeset\" },\n    { \"source\": \"/route/:cs\", \"destination\": \"/api/relay?path=/route/:cs\" }\n  ]\n}\n";
 function relayBase() { const v = String(db.settings.relay || '').trim(); if (!v) return ''; try { return new URL(/^https?:\/\//i.test(v) ? v : 'https://' + v).origin; } catch (e) { return v.replace(/\/+$/, ''); } }
 function adsbUrls(path) {
   const r = relayBase();
   return r ? [r + path] : ['https://api.adsb.lol' + path, 'https://api.airplanes.live' + path.replace('/v2/icao/', '/v2/hex/')];
 }
-const TR = { planes: new Map(), sel: null, follow: false, trail: [], routes: {}, timer: 0, glide: 0, busy: false, last: 0, soon: 0, note: '' };
-const PLANE_PATH = 'M0,-12 C0.9,-12 1.3,-10.6 1.3,-9 L1.3,-3.2 L11,2.2 L11,3.8 L1.3,1.4 L1,7.6 L4,9.8 L4,11 L0,10 L-4,11 L-4,9.8 L-1,7.6 L-1.3,1.4 L-11,3.8 L-11,2.2 L-1.3,-3.2 L-1.3,-9 C-1.3,-10.6 -0.9,-12 0,-12 Z M3.6,0.6 L5.4,1.6 L5.4,-0.2 Z M-3.6,0.6 L-5.4,1.6 L-5.4,-0.2 Z';
+const TR = { planes: new Map(), sel: null, follow: false, trail: [], routes: {}, routeTried: {}, timer: 0, glide: 0, busy: false, last: 0, soon: 0, note: '' };
+const PLANE_PATH = 'M0,-12 C0.75,-12 1.05,-11 1.05,-9.6 L1.05,-3.4 L10.6,2.4 C10.9,2.6 11,2.9 11,3.2 L11,3.7 L1.05,1.2 L0.8,7.8 L3.7,10 L3.7,10.9 L0,10.1 L-3.7,10.9 L-3.7,10 L-0.8,7.8 L-1.05,1.2 L-11,3.7 L-11,3.2 C-11,2.9 -10.9,2.6 -10.6,2.4 L-1.05,-3.4 L-1.05,-9.6 C-1.05,-11 -0.75,-12 0,-12 Z';
 const WIDE = /^(A3[3-5]|A38|B7[4-8]|B77|B78|A33|A34|A35|IL96|MD11)/i;
-function tplaneImage() {
-  const S = 64, c = document.createElement('canvas'); c.width = S; c.height = S;
-  const g = c.getContext('2d'); g.translate(S / 2, S / 2); g.scale(2.6, 2.6);
-  g.fillStyle = '#fff';
-  g.fill(new Path2D(PLANE_PATH));
+function tplaneImage(sel) {
+  // Drawn once at 2x: a slim airliner with a soft fill, a hairline outline and a faint shadow.
+  const S = 96, c = document.createElement('canvas'); c.width = S; c.height = S;
+  const g = c.getContext('2d'); g.translate(S / 2, S / 2); g.scale(3.2, 3.2);
+  const path = new Path2D(PLANE_PATH);
+  g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 3; g.shadowOffsetY = 0.6;
+  g.fillStyle = sel ? '#FFC14D' : 'rgba(236,243,252,0.92)';
+  g.fill(path);
+  g.shadowColor = 'transparent';
+  g.lineWidth = 0.45; g.lineJoin = 'round'; g.strokeStyle = sel ? 'rgba(90,55,0,0.8)' : 'rgba(12,24,40,0.65)';
+  g.stroke(path);
   return g.getImageData(0, 0, S, S);
 }
 function trafficGeo() {
@@ -574,7 +582,7 @@ function trafficGeo() {
     const dt = Math.min(30, (now - p.at) / 1000), d = (p.gs || 0) * 1.852 / 3600 * dt; // km
     const tr = (p.trk || 0) * RAD, lat = p.lat + (d / 111.2) * Math.cos(tr), lon = p.lon + (d / (111.2 * Math.max(0.1, Math.cos(p.lat * RAD)))) * Math.sin(tr);
     p.vlat = lat; p.vlon = lon;
-    feats.push({ type: 'Feature', properties: { hex, trk: p.trk || 0, sel: hex === TR.sel ? 1 : 0, sz: WIDE.test(p.t || '') ? 1.3 : (/^(C1|P2|DA|SR2|PA|BE|H|EC|R44)/i.test(p.t || '') ? 0.7 : 1) }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+    feats.push({ type: 'Feature', properties: { hex, trk: p.trk || 0, sel: hex === TR.sel ? 1 : 0, sz: WIDE.test(p.t || '') ? 1.2 : (/^(C1|P2|DA|SR2|PA|BE|H|EC|R44)/i.test(p.t || '') ? 0.75 : 1) }, geometry: { type: 'Point', coordinates: [lon, lat] } });
   });
   return { type: 'FeatureCollection', features: feats };
 }
@@ -628,7 +636,7 @@ async function fetchTraffic() {
       const hex = x.hex; seen.add(hex);
       const at = now - Math.min(30, x.seen_pos || x.seen || 0) * 1000;
       TR.planes.set(hex, { hex, lat: x.lat, lon: x.lon, trk: x.track != null ? x.track : (x.true_heading || 0), gs: x.gs || 0, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, cs: (x.flight || '').trim(), t: x.t || '', r: x.r || '', vr: x.baro_rate != null ? x.baro_rate : (x.geom_rate || 0), at });
-      if (hex === TR.sel) { TR.trail.push([x.lon, x.lat]); if (TR.trail.length > 200) TR.trail.shift(); }
+      const tk = db.tracked.find((q) => q.hex === hex); if (tk) tk.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : x.alt_geom, gs: x.gs || 0, trk: x.track || 0, at };
     });
     TR.planes.forEach((p, hex) => { if (!seen.has(hex) && hex !== TR.sel) TR.planes.delete(hex); });
     setTrafficNote(list.length ? '' : 'No planes reported here');
@@ -649,19 +657,95 @@ function stopTraffic(keep) {
 }
 async function routeFor(p) {
   if (!p.cs) return null;
-  if (TR.routes[p.cs] !== undefined) return TR.routes[p.cs];
-  TR.routes[p.cs] = null;
+  if (TR.routes[p.cs] !== undefined && !(TR.routes[p.cs] === null && Date.now() - (TR.routeTried[p.cs] || 0) > 60000)) return TR.routes[p.cs];
+  TR.routes[p.cs] = null; TR.routeTried[p.cs] = Date.now();
+  const base = relayBase();
+  const fromJ = (j) => {
+    if (!j || !j.from || !j.to) return null;
+    const ap = (o) => (o.lat != null && !isNaN(o.lat) ? { code: o.code, lat: +o.lat, lon: +o.lon, city: o.city || o.code } : null);
+    return { from: j.from.code, to: j.to.code, A: ap(j.from), B: ap(j.to), sure: j.sure !== false };
+  };
   try {
-    const r = await fetch((relayBase() || 'https://api.adsb.lol') + '/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: p.cs, lat: p.lat, lng: p.lon }] }) });
+    if (base) {
+      const r = await fetch(`${base}/route/${encodeURIComponent(p.cs)}?lat=${p.lat.toFixed(2)}&lon=${p.lon.toFixed(2)}`, { cache: 'no-store' });
+      if (r.ok) { TR.routes[p.cs] = fromJ(await r.json()); return TR.routes[p.cs]; }
+      if (r.status !== 404 || !(await r.text()).includes('Not allowed')) return null; // 404 'Not allowed' = older relay: fall back below
+    }
+    const r = await fetch((base || 'https://api.adsb.lol') + '/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: p.cs, lat: p.lat, lng: p.lon }] }) });
     const j = await r.json(); const x = Array.isArray(j) ? j[0] : null;
-    const codes = x && (x._airport_codes_iata || x.airport_codes || '');
-    if (codes && codes !== 'unknown') {
-      const parts = codes.split('-'), aps = (x._airports || x.airports || []);
+    const codes = x && (x._airport_codes_iata || '');
+    if (codes && codes !== 'unknown' && codes.includes('-')) {
+      const parts = codes.split('-'), aps = (x._airports || []);
       const mk = (code) => { const o = aps.find((q) => q.iata === code); return o ? { code, lat: +o.lat, lon: +(o.lon != null ? o.lon : o.lng), city: o.location || o.name || code } : null; };
       TR.routes[p.cs] = { from: parts[0], to: parts[parts.length - 1], A: mk(parts[0]), B: mk(parts[parts.length - 1]), sure: x.plausible !== false && x.plausible !== 0 };
     }
   } catch (e) { /* route stays unknown */ }
   return TR.routes[p.cs];
+}
+/* ---------- Tracked planes (saved from the live map) ---------- */
+const isTracked = (hex) => db.tracked.some((t) => t.hex === hex);
+function trackPlane(hex) {
+  const p = TR.planes.get(hex); if (!p) return;
+  const rt = TR.routes[p.cs], al = airlineOfCs(p.cs), t = p.t ? acType(p.t) : null;
+  db.tracked = db.tracked.filter((x) => x.hex !== hex);
+  db.tracked.unshift({ hex, cs: p.cs, r: p.r, t: p.t, type: t ? t.name : '', airline: al ? al.name : '', no: al ? al.no : '', from: rt ? rt.from : '', to: rt ? rt.to : '', A: rt && rt.A, B: rt && rt.B, added: Date.now(), last: { lat: p.lat, lon: p.lon, alt: p.alt, gs: p.gs, trk: p.trk, at: Date.now() } });
+  db.tracked = db.tracked.slice(0, 30); save();
+}
+function untrack(hex) { db.tracked = db.tracked.filter((x) => x.hex !== hex); save(); }
+// Keep tracked planes' last position fresh (one small request each, every 30 s while the app is open)
+let trackedTimer = 0;
+async function refreshTracked() {
+  if (!db.tracked.length || !relayBase() || document.hidden) return;
+  for (const t of db.tracked.slice(0, 10)) {
+    try {
+      const r = await fetch(`${relayBase()}/v2/icao/${t.hex}`, { cache: 'no-store' });
+      if (!r.ok) continue;
+      const j = await r.json(), x = (j.ac || j.aircraft || [])[0];
+      if (x && x.lat != null) {
+        t.last = { lat: x.lat, lon: x.lon, alt: typeof x.alt_baro === 'number' ? x.alt_baro : (x.alt_baro === 'ground' ? 0 : x.alt_geom), gs: x.gs || 0, trk: x.track || 0, at: Date.now() - (x.seen_pos || 0) * 1000, ground: x.alt_baro === 'ground' };
+        if (!TR.planes.has(t.hex) || TR.sel === t.hex) TR.planes.set(t.hex, { hex: t.hex, lat: x.lat, lon: x.lon, trk: x.track || 0, gs: x.gs || 0, alt: t.last.alt, cs: (x.flight || t.cs || '').trim(), t: x.t || t.t, r: x.r || t.r, vr: x.baro_rate || 0, at: t.last.at });
+      }
+    } catch (e) { /* try again next time */ }
+  }
+  save();
+  if (location.hash === '#/' && homeTab === 'tracked') { const y = $('#content').scrollTop; paintTrackedList(); $('#content').scrollTop = y; }
+  trafficPaint(); if (TR.sel) paintPlaneCard();
+}
+function startTrackedTimer() { clearInterval(trackedTimer); if (db.tracked.length) { refreshTracked(); trackedTimer = setInterval(refreshTracked, 30000); } }
+function trackedState(t) {
+  const age = Date.now() - ((t.last && t.last.at) || 0);
+  if (!t.last || age > 20 * 60000) return { key: 'gone', label: 'Not seen', tone: 'grey' };
+  if (t.last.ground || (t.last.alt != null && t.last.alt < 200 && t.last.gs < 60)) return { key: 'ground', label: 'On ground', tone: 'green' };
+  return { key: 'air', label: 'In the air', tone: 'blue' };
+}
+function paintTrackedList() {
+  const box = $('#tracked-list'); if (!box) return;
+  if (!db.tracked.length) {
+    box.innerHTML = `<div class="card empty"><div style="font-size:17px;font-weight:800">Nothing tracked yet</div><div class="note">Turn on live planes with the plane button on the map, tap any plane, then tap <b>Track</b>. It'll stay here so you can find it again.</div></div>`;
+    return;
+  }
+  box.innerHTML = `<ul class="flist">${db.tracked.map((t) => {
+    const st = trackedState(t), ago = t.last && t.last.at ? agoStr(Date.now() - t.last.at) : '';
+    const title = t.from && t.to ? `${t.from} → ${t.to}` : (t.no || t.cs || t.r || t.hex.toUpperCase());
+    const sub = [t.no || t.cs, t.airline, t.type ? t.type.replace(/^(Airbus|Boeing) /, '') : '', st.key === 'air' && t.last.alt ? nf.format(Math.round(t.last.alt / 100) * 100) + ' ft' : (ago ? 'seen ' + ago : '')].filter(Boolean).join(' · ');
+    return `<li><a href="#/track/${esc(t.hex)}"><span class="trk-ic ${st.key}" aria-hidden="true"><svg viewBox="-12 -12 24 24"><path d="${PLANE_PATH}" transform="rotate(${Math.round((t.last && t.last.trk) || 45)})"/></svg></span><div style="flex:1;min-width:0"><div style="font-size:15px;font-weight:800">${esc(title)}</div><div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sub)}</div></div><span class="pill ${st.tone}">${st.label}</span></a><button class="trk-x" data-act="untrack" data-v="${esc(t.hex)}" aria-label="Stop tracking ${esc(title)}">${ICON.close}</button></li>`;
+  }).join('')}</ul>
+  <div class="note" style="margin-top:10px">Tracked planes come from the live feed. They update every 30 seconds while Samflyer is open, and show “Not seen” when out of range or landed a while ago.</div>`;
+}
+async function openTracked(hex) {
+  const t = db.tracked.find((x) => x.hex === hex);
+  homeTab = 'tracked';
+  if (location.hash !== '#/') { history.replaceState(null, '', '#/'); }
+  home();
+  if (!t) return;
+  if (!db.settings.traffic) { db.settings.traffic = true; save(); $('#map-tools').innerHTML = trafficButton(); startTraffic(); }
+  if (!TR.planes.has(hex) && t.last) TR.planes.set(hex, { hex, lat: t.last.lat, lon: t.last.lon, trk: t.last.trk, gs: t.last.gs, alt: t.last.alt, cs: t.cs, t: t.t, r: t.r, vr: 0, at: t.last.at });
+  if (t.from && t.to && !TR.routes[t.cs]) TR.routes[t.cs] = { from: t.from, to: t.to, A: t.A, B: t.B, sure: true };
+  selectPlane(hex);
+  TR.follow = true; paintPlaneCard();
+  const p = TR.planes.get(hex);
+  if (p && map) { userMoved = true; map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 6.5), duration: reduceMotion() ? 0 : 900, essential: true }); }
+  refreshTracked();
 }
 function selectPlane(hex) {
   const p = TR.planes.get(hex); if (!p) return;
@@ -709,7 +793,7 @@ function paintPlaneCard() {
       <div class="pc-id">${flap((p.cs || p.r || p.hex).toUpperCase().slice(0, 8), 'sm')}<span class="muted">${esc(al ? al.no + ' · ' : '')}${esc(sub)}</span></div>
       <button class="pc-x" data-act="planeClose" aria-label="Close">${ICON.close}</button></div>
     ${routeHTML}
-    <div class="pc-foot"><span class="num"><b>${alt}</b> · ${spd}</span><button class="pc-follow${TR.follow ? ' on' : ''}" data-act="planeFollow" aria-pressed="${TR.follow}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>${TR.follow ? 'Following' : 'Follow'}</button></div>`;
+    <div class="pc-foot"><span class="num"><b>${alt}</b> · ${spd}</span><span class="row" style="gap:6px"><button class="pc-follow${isTracked(p.hex) ? ' on' : ''}" data-act="planeTrack" aria-pressed="${isTracked(p.hex)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="${isTracked(p.hex) ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>${isTracked(p.hex) ? 'Tracked' : 'Track'}</button><button class="pc-follow${TR.follow ? ' on' : ''}" data-act="planeFollow" aria-pressed="${TR.follow}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>${TR.follow ? 'Following' : 'Follow'}</button></span></div>`;
   c.hidden = false;
   if (wiki) fillPhotos(c);
 }
@@ -1027,8 +1111,17 @@ function home() {
     <div class="seg" role="group" aria-label="Show">
       <button data-act="homeTab" data-v="upcoming" aria-pressed="${homeTab === 'upcoming'}">Upcoming</button>
       <button data-act="homeTab" data-v="past" aria-pressed="${homeTab === 'past'}">Past</button>
+      <button data-act="homeTab" data-v="tracked" aria-pressed="${homeTab === 'tracked'}">Tracked${db.tracked.length ? ` <span class="segn">${db.tracked.length}</span>` : ''}</button>
     </div>`;
   let html = '';
+  if (homeTab === 'tracked') {
+    $('#content').innerHTML = '<div style="padding-top:14px" id="tracked-list"></div>';
+    paintTrackedList();
+    const rts = db.tracked.filter((t) => t.A && t.B && trackedState(t).key === 'air').map((t) => ({ a: AP[t.from] || Object.assign({ code: t.from, city: t.from }, t.A), b: AP[t.to] || Object.assign({ code: t.to, city: t.to }, t.B), progress: null, dim: true }));
+    if (rts.length) drawRoutes(rts); else drawRoutes([]);
+    startTrackedTimer();
+    return;
+  }
   if (homeTab === 'upcoming') {
     if (!upcoming.length) {
       html = `<div class="card empty"><div style="font-size:17px;font-weight:800">No upcoming flights</div>
@@ -1922,7 +2015,7 @@ function relayCardHTML() {
 }
 function rerenderSettings() { const y = $('#content').scrollTop; navDir = null; settingsView(); $('#content').scrollTop = y; }
 const ACT = {
-  homeTab: (el, v) => { if (homeTab === v) return; homeTab = v; navDir = null; home(); applyEnter(v === 'past' ? 'sl' : 'sr', true); },
+  homeTab: (el, v) => { if (homeTab === v) return; const order = { upcoming: 0, past: 1, tracked: 2 }; const dir = order[v] > order[homeTab] ? 'sl' : 'sr'; homeTab = v; navDir = null; home(); applyEnter(dir, true); },
   period: (el, v) => { ppPeriod = v === 'all' ? 'all' : +v; navDir = null; passportView(true); },
   units: (el, v) => { db.settings.units = v; save(); rerenderSettings(); },
   theme: (el, v) => { db.settings.theme = v; save(); applyTheme(); rerenderSettings(); },
@@ -1980,6 +2073,14 @@ const ACT = {
     else stopTraffic();
   },
   planeClose: () => closePlane(),
+  planeTrack: () => {
+    const hex = TR.sel; if (!hex) return;
+    if (isTracked(hex)) { untrack(hex); toast('No longer tracked'); }
+    else { trackPlane(hex); toast('Tracking. Find it under My Flights → Tracked'); startTrackedTimer(); }
+    paintPlaneCard();
+    if (location.hash === '#/' && homeTab === 'tracked') paintTrackedList();
+  },
+  untrack: (el, v) => { untrack(v); if (TR.sel === v) closePlane(); paintTrackedList(); },
   planeFollow: () => { TR.follow = !TR.follow; paintPlaneCard(); trafficPaint(); },
   friendsFilter: (el, v) => { friendsFilter = v; navDir = null; friendsView(); },
   defLeave: (el, v) => { db.settings.leaveH = parseFloat(v); save(); rerenderSettings(); },
@@ -2108,6 +2209,7 @@ function route() {
     else if (a === 'alerts') alertsView();
     else if (a === 'friends') { if (b === 'add') formView(null, false, true); else friendsView(); }
     else if (a === 'airport') airportView(decodeURIComponent(b).toUpperCase());
+    else if (a === 'track') openTracked(decodeURIComponent(b).toLowerCase());
     else home();
     applyEnter(navDir);
   } catch (err) {
@@ -2162,6 +2264,7 @@ window.addEventListener('hashchange', route);
 applyTheme();
 route();
 updateAlertDot();
+startTrackedTimer();
 setTimeout(autoRefreshTick, 1500);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const hadController = !!navigator.serviceWorker.controller;
